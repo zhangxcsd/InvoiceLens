@@ -10082,6 +10082,43 @@ export async function postDemoSeedAnalysisData(body?: {
   }
 }
 
+export async function postDemoPurgeAnalysisData(body?: {
+  refreshAggregates?: boolean
+}): Promise<{
+  ok: boolean
+  deleted?: Record<string, number>
+  preserved?: string[]
+  warning?: string
+  error?: { message?: string }
+}> {
+  try {
+    const payload: Record<string, unknown> = {}
+    if (body && typeof body.refreshAggregates === 'boolean') {
+      payload.refresh_aggregates = body.refreshAggregates
+    }
+    const res = await apiFetch('/api/demo/purge-analysis-data', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const json = (await res.json().catch(() => ({}))) as any
+    if (!json?.ok) {
+      return {
+        ok: false,
+        error: json?.error ?? { message: '清除演示数据失败' },
+      }
+    }
+    return {
+      ok: true,
+      deleted: json.deleted,
+      preserved: Array.isArray(json.preserved) ? json.preserved.map(String) : undefined,
+      warning: json.warning,
+    }
+  } catch (e) {
+    return { ok: false, error: { message: e instanceof Error ? e.message : '网络错误' } }
+  }
+}
+
 export type FinanceLedgerBatch = {
   batch_id: string
   batch_name: string

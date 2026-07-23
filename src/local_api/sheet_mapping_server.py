@@ -7189,6 +7189,34 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200 if payload.get("ok") else 500, payload, cors=True)
             return
 
+        if path == "/api/demo/purge-analysis-data":
+            body = self._read_json()
+            try:
+                from db.duckdb_conn import get_conn
+                from src.bootstrap.demo_analysis_seed import purge_demo_analysis_data
+
+                conn = get_conn()
+                refresh = True
+                if isinstance(body, dict):
+                    if "refresh_aggregates" in body:
+                        refresh = bool(body.get("refresh_aggregates"))
+                    elif "refreshAggregates" in body:
+                        refresh = bool(body.get("refreshAggregates"))
+                    elif body.get("no_refresh") or body.get("noRefresh"):
+                        refresh = False
+                payload = purge_demo_analysis_data(conn, refresh_aggregates=refresh)
+            except Exception as exc:
+                payload = {
+                    "ok": False,
+                    "error": {
+                        "message": f"清除演示分析数据失败：{type(exc).__name__}: {exc}",
+                        "exception_type": type(exc).__name__,
+                        "detail": str(exc),
+                    },
+                }
+            self._send(200 if payload.get("ok") else 500, payload, cors=True)
+            return
+
         if path == "/api/settings/thresholds":
             body = self._read_json()
             try:

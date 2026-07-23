@@ -5,6 +5,7 @@ import {
   fetchSettingsThresholds,
   postSettingsThresholds,
   postDemoSeedAnalysisData,
+  postDemoPurgeAnalysisData,
   type SettingsThresholdItem,
 } from '../config/localApi'
 import { zhCN as t } from '../copy/zh-CN'
@@ -29,6 +30,7 @@ export function SettingsThresholdsPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [seeding, setSeeding] = useState(false)
+  const [purging, setPurging] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
 
@@ -138,6 +140,23 @@ export function SettingsThresholdsPage() {
     }
   }
 
+  const onPurgeDemo = async () => {
+    if (typeof window !== 'undefined' && !window.confirm(ui.purgeConfirm)) return
+    setPurging(true)
+    setMsg(null)
+    setErr(null)
+    try {
+      const res = await postDemoPurgeAnalysisData()
+      if (!res.ok) {
+        setErr(res.error?.message ?? ui.purgeFailed)
+        return
+      }
+      setMsg(ui.purgeSuccess)
+    } finally {
+      setPurging(false)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-4 p-6">
       <PrototypePageHeader title={ui.pageTitle} description={ui.pageDesc} />
@@ -150,14 +169,24 @@ export function SettingsThresholdsPage() {
 
       <Card title={ui.demoSeedTitle} className="p-4">
         <p className="mb-3 text-sm text-text-2">{ui.demoSeedDesc}</p>
-        <button
-          type="button"
-          className="rounded-md bg-primary px-4 py-2 text-sm text-white disabled:opacity-50"
-          disabled={seeding}
-          onClick={() => void onSeedDemo()}
-        >
-          {seeding ? ui.seedBusy : ui.seedBtn}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="rounded-md bg-primary px-4 py-2 text-sm text-white disabled:opacity-50"
+            disabled={seeding || purging}
+            onClick={() => void onSeedDemo()}
+          >
+            {seeding ? ui.seedBusy : ui.seedBtn}
+          </button>
+          <button
+            type="button"
+            className="rounded-md border border-border bg-surface px-4 py-2 text-sm text-text-1 disabled:opacity-50"
+            disabled={seeding || purging}
+            onClick={() => void onPurgeDemo()}
+          >
+            {purging ? ui.purgeBusy : ui.purgeBtn}
+          </button>
+        </div>
       </Card>
 
       <Card title={ui.configTitle} className="p-4">

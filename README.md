@@ -62,6 +62,7 @@ HTML 报告固定输出到：`frontend/playwright-report/tree-regression/`
 
 ### 相关文档
 
+- **v1.0 ODS 闸门验收与清演示数据**：`docs/v1_ods_gate_checklist.md`
 - 菜单命名约定（高保真阶段）：`docs/menu_naming_convention.md`
 - 树形回归测试约定（Playwright）：`docs/playwright_tree_regression_convention.md`
 - 前端字体与排版规范（Tailwind `il-*`）：`docs/frontend-typography.md`

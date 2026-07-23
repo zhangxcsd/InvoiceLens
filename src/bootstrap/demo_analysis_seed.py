@@ -56,6 +56,27 @@ _TAX_RATES: list[tuple[str, float]] = [
     ("免税", 0.0),
 ]
 
+# 演示假企业税号白名单（purge 仅按此名单 + 前缀匹配，避免 LIKE '%DEMO%' 误伤）
+_DEMO_TAX_IDS: tuple[str, ...] = tuple(tax for tax, _ in (*_MAIN_ENTITIES, *_COUNTERPARTIES))
+
+# purge 明确不碰的预置/参考类（文档与返回摘要共用）
+_PURGE_PRESERVED: tuple[str, ...] = (
+    "dim_tax_code",
+    "sys_seed_state",
+    "assets/bootstrap/dim_tax_code_seed.parquet",
+    "config/field_mapping.yaml",
+    "config/sheet_mapping.yaml",
+    "config/ddl/*",
+    "dim_org_sys 初始模板（bootstrap-demo 监管体系）",
+    "非 demo_analysis_ / demo_seed_ 前缀的真实导入批次",
+)
+
+
+def _sql_string_in(values: tuple[str, ...]) -> str:
+    """构造安全的 SQL IN ('a','b') 字面量（值来自本模块常量）。"""
+    parts = ["'" + str(v).replace("'", "''") + "'" for v in values]
+    return "(" + ", ".join(parts) + ")" if parts else "(NULL)"
+
 
 def _now() -> datetime:
     return datetime.now()
@@ -78,20 +99,64 @@ def _dtl_uuid(hdr: str, line: int) -> str:
     return f"{_DEMO_PREFIX}dtl_{hashlib.md5(raw.encode()).hexdigest()[:20]}"
 
 
-def _cleanup_demo_rows(conn: Any) -> dict[str, int]:
-    """删除 demo_analysis_ 前缀相关行（幂等重跑）。"""
+def _cleanup_demo_rows(
+    conn: Any,
+    *,
+    include_tax_deviation_sync: bool = True,
+) -> dict[str, int]:
+    """
+    删除演示假业务数据（幂等）。
+
+    匹配边界：`demo_analysis_` / `demo_seed_` 前缀，以及白名单演示税号。
+    绝不删除 dim_tax_code / 映射配置 / DDL 等预置参考数据。
+    """
     counts: dict[str, int] = {}
+    demo_tax_in = _sql_string_in(_DEMO_TAX_IDS)
+    flag_clause = (
+        f"analysis_batch LIKE '{_DEMO_PREFIX}%' OR flag_id LIKE '{_DEMO_PREFIX}%'"
+    )
+    if include_tax_deviation_sync:
+        # 仅种子重跑：清理演示扫描可能产生的同步旗标；对外 purge 默认关闭
+        flag_clause = f"{flag_clause} OR analysis_batch = 'tax_deviation_sync'"
     steps: list[tuple[str, str]] = [
         ("dwd_inv_detail", f"import_batch_id LIKE '{_DEMO_PREFIX}%'"),
         ("dwd_inv_header", f"first_import_batch_id LIKE '{_DEMO_PREFIX}%'"),
-        ("dm_audit_flag", f"analysis_batch LIKE '{_DEMO_PREFIX}%' OR flag_id LIKE '{_DEMO_PREFIX}%' OR analysis_batch = 'tax_deviation_sync'"),
+        ("dm_audit_flag", flag_clause),
         (
             "dim_enterprise_year_roster",
-            f"enterprise_id LIKE '%DEMO%' OR data_source = '{_DEMO_PREFIX}seed' OR source_record_id LIKE '{_DEMO_PREFIX}%'",
+            f"enterprise_id IN {demo_tax_in} OR data_source = '{_DEMO_PREFIX}seed' "
+            f"OR source_record_id LIKE '{_DEMO_PREFIX}%'",
+        ),
+        (
+            # 先于 subject_master：按演示税号 / 演示批次主体删关系，避免 subject_id 非税号时漏删
+            "dim_enterprise_year_rel",
+            f"""
+            subject_id IN (
+                SELECT subject_id FROM dim_subject_master
+                WHERE subject_no IN {demo_tax_in}
+                   OR first_import_batch_id LIKE '{_DEMO_PREFIX}%'
+                   OR last_import_batch_id LIKE '{_DEMO_PREFIX}%'
+                   OR subject_build_run_id LIKE '{_DEMO_PREFIX}%'
+            )
+            OR year_first_seen_batch_id LIKE '{_DEMO_PREFIX}%'
+            OR year_last_seen_batch_id LIKE '{_DEMO_PREFIX}%'
+            OR relation_build_run_id LIKE '{_DEMO_PREFIX}%'
+            """.strip(),
         ),
         (
             "dim_subject_master",
-            f"first_import_batch_id LIKE '{_DEMO_PREFIX}%' OR last_import_batch_id LIKE '{_DEMO_PREFIX}%'",
+            f"subject_no IN {demo_tax_in} "
+            f"OR first_import_batch_id LIKE '{_DEMO_PREFIX}%' "
+            f"OR last_import_batch_id LIKE '{_DEMO_PREFIX}%' "
+            f"OR subject_build_run_id LIKE '{_DEMO_PREFIX}%'",
+        ),
+        (
+            "dim_audited_enterprise_registry",
+            "row_id LIKE 'demo_seed_reg_%'",
+        ),
+        (
+            "dim_audited_enterprise_contribution",
+            "row_id LIKE 'demo_seed_c_%'",
         ),
     ]
     for table, clause in steps:
@@ -105,6 +170,106 @@ def _cleanup_demo_rows(conn: Any) -> dict[str, int]:
             logger.warning("cleanup %s failed: %s", table, exc)
         counts[table] = n
     return counts
+
+
+def _purge_demo_ods_batches(conn: Any) -> dict[str, Any]:
+    """删除 ODS 中 demo_analysis_ 前缀批次（若曾落盘）。"""
+    out: dict[str, Any] = {"batch_ids": [], "results": []}
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT DISTINCT import_batch_id
+            FROM ods_load_log
+            WHERE import_batch_id LIKE '{_DEMO_PREFIX}%'
+            ORDER BY 1
+            """
+        ).fetchall()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc), "batch_ids": [], "results": []}
+
+    batch_ids = [str(r[0]) for r in (rows or []) if r and r[0]]
+    out["batch_ids"] = batch_ids
+    if not batch_ids:
+        out["ok"] = True
+        return out
+
+    try:
+        from src.local_api.ods_preview import delete_ods_import_batch
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc), "batch_ids": batch_ids, "results": []}
+
+    all_ok = True
+    for bid in batch_ids:
+        try:
+            res = delete_ods_import_batch(conn, batch_id=bid)
+            out["results"].append(res)
+            if not res.get("ok"):
+                all_ok = False
+        except Exception as exc:  # noqa: BLE001
+            all_ok = False
+            out["results"].append(
+                {"ok": False, "batch_id": bid, "error": {"message": str(exc)}}
+            )
+    out["ok"] = all_ok
+    return out
+
+
+def purge_demo_analysis_data(conn: Any, *, refresh_aggregates: bool = True) -> dict[str, Any]:
+    """
+    清除「可清的演示假数据」：假发票、假集团台账、演示审计旗标等。
+
+    保留（不删）：
+    - dim_tax_code / sys_seed_state / bootstrap parquet
+    - field_mapping / sheet_mapping / DDL
+    - dim_org_sys 监管体系初始模板
+    - 非 demo 前缀的真实试跑批次（请按 batch 另删）
+
+    默认按演示年度重算关系 / DWS，避免聚合残留。
+    """
+    summary: dict[str, Any] = {
+        "ok": True,
+        "demo_prefix": _DEMO_PREFIX,
+        "stat_years": DEMO_STAT_YEARS,
+        "preserved": list(_PURGE_PRESERVED),
+        "demo_tax_ids": list(_DEMO_TAX_IDS),
+    }
+    try:
+        summary["deleted"] = _cleanup_demo_rows(conn, include_tax_deviation_sync=False)
+        summary["ods_batches"] = _purge_demo_ods_batches(conn)
+        if refresh_aggregates:
+            rebuild: dict[str, Any] = {}
+            try:
+                from src.local_api.enterprise_year_rel_build import rebuild_dim_enterprise_year_rel
+
+                rebuild["enterprise_year_rel"] = rebuild_dim_enterprise_year_rel(
+                    conn,
+                    stat_years=DEMO_STAT_YEARS,
+                    trigger_source="demo_analysis_purge",
+                    run_id=f"{_DEMO_PREFIX}purge_rel_{uuid.uuid4().hex[:8]}",
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("purge rel rebuild: %s", exc)
+                rebuild["enterprise_year_rel"] = {"ok": False, "error": str(exc)}
+            try:
+                from src.etl.dws_build import refresh_dws_years
+
+                rebuild["dws_refresh"] = refresh_dws_years(
+                    conn,
+                    stat_years=DEMO_STAT_YEARS,
+                    run_id=f"{_DEMO_PREFIX}purge_dws",
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("purge dws refresh: %s", exc)
+                rebuild["dws_refresh"] = {"ok": False, "error": str(exc)}
+            summary["rebuild"] = rebuild
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("purge_demo_analysis_data")
+        return {
+            "ok": False,
+            "demo_prefix": _DEMO_PREFIX,
+            "error": {"message": str(exc), "exception_type": type(exc).__name__},
+        }
+    return summary
 
 
 def _seed_registry_and_roster(conn: Any) -> dict[str, Any]:
