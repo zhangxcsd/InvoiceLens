@@ -170,3 +170,19 @@ python scripts/purge_demo_analysis_data.py
 3. 验收库中无 `demo_analysis_` 假票干扰对账（或已隔离到独立库）；
 4. 预置主数据仍在（至少 `dim_tax_code` 非空或可重新 bootstrap）；
 5. README / 本清单指向同一主线版本号：`v1.0.0`（ODS）→ 下一步 `v1.0.1`（DWD）。
+
+---
+
+## 7. 1.0.1 ODS→DWD 闸门（补丁）
+
+在 **1.0.0** 通过且真实批次已落 ODS 后执行。建议批次：`real_v1_smoke_*`。
+
+| # | 检查项 | 通过标准 |
+|---|--------|----------|
+| E1 | 增量构建可跑通 | `build_dwd_for_batch` / `POST /api/dwd/build` 对目标批次 `ok=true` |
+| E2 | 水位已写 | 对应会话 `ods_load_log.dwd_session_processed_at` 非空 |
+| E3 | 头/明细落库 | `dwd_inv_header` / `dwd_inv_detail` 按 `import_batch_id` 有行 |
+| E4 | 日期/金额类型 | `invoice_date`、金额类字段可解析率可接受（相对 ODS 抽样） |
+| E5 | 血缘可追溯 | 行上可见 `import_batch_id` / `import_session_id` / 来源文件 |
+
+通过后打 tag：`v1.0.1`。报告建议归档：`output/ods_gate/<batch>_dwd_build_report.json`。
