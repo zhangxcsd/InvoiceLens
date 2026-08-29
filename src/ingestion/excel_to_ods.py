@@ -5,6 +5,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from decimal import Decimal, InvalidOperation
 from datetime import datetime
@@ -387,6 +389,59 @@ def _compute_file_hash(path: Path) -> str:
     return f"sha256:{sha256.hexdigest()}"
 
 
+_CALAMINE_AVAILABLE: bool | None = None
+
+
+def _excel_engine_for_path(path: Path) -> str:
+    """优先 calamine（大 xlsx 显著快于 openpyxl），缺依赖时回退 openpyxl/xlrd。"""
+    suf = path.suffix.lower()
+    if suf == ".xls":
+        return "xlrd"
+    global _CALAMINE_AVAILABLE
+    if _CALAMINE_AVAILABLE is None:
+        try:
+            import python_calamine  # noqa: F401
+
+            _CALAMINE_AVAILABLE = True
+        except ImportError:
+            _CALAMINE_AVAILABLE = False
+    if suf in {".xlsx", ".xlsm", ".xlsb"} and _CALAMINE_AVAILABLE:
+        return "calamine"
+    return "openpyxl"
+
+
+def _open_excel_file(path: Path) -> pd.ExcelFile:
+    return pd.ExcelFile(path, engine=_excel_engine_for_path(path))
+
+
+def _read_target_sheet_dataframe(
+    xls: pd.ExcelFile,
+    sheet_name: str,
+) -> tuple[pd.DataFrame, str | None, dict[str, Any], list[str] | None]:
+    """
+    单次 read_excel 读入目标 Sheet（避免 openpyxl 下「先 nrows=0 再全表」二次扫表）。
+    列预检在内存中完成；超宽表（>80 列）读入后按 usecols 裁剪列。
+    """
+    pdf = pd.read_excel(xls, sheet_name=sheet_name, dtype=str)
+    cols = list(pdf.columns)
+    seq_col = _infer_seq_column(cols)
+    field_cols = _infer_field_columns(cols, sheet_name)
+    unknown_cols = _preflight_unknown_excel_columns(cols, sheet_name, seq_col)
+    if unknown_cols:
+        return pdf, seq_col, field_cols, unknown_cols
+    usecols = _try_infer_usecols(cols, seq_col, field_cols)
+    if usecols is not None:
+        keep: list[Any] = []
+        seen: set[Any] = set()
+        for c in usecols:
+            if c in pdf.columns and c not in seen:
+                keep.append(c)
+                seen.add(c)
+        if keep and len(keep) < len(pdf.columns):
+            pdf = pdf[keep]
+    return pdf, seq_col, field_cols, None
+
+
 def _any_existing_parquet_for_batch(conn: Any, batch_id: str) -> bool:
     """
     识别“指纹表认为已成功，但 ODS parquet 被手工删除”的情况。
@@ -572,7 +627,7 @@ def _parse_excel_worker(excel_path: str, target_sheet_keys: list[str] | None = N
 
     try:
         file_hash = _compute_file_hash(path)
-        xls = pd.ExcelFile(path)
+        xls = _open_excel_file(path)
     except Exception as exc:
         return {
             "file_name": path.name,
@@ -598,12 +653,7 @@ def _parse_excel_worker(excel_path: str, target_sheet_keys: list[str] | None = N
         table_type, mapping_fallback = _infer_sheet_table_type(sheet_name)
 
         try:
-            # 先只读表头拿列名（几乎不耗时），用于推断“序号”列与字段映射
-            header_df = pd.read_excel(xls, sheet_name=sheet_name, dtype=str, nrows=0)
-            cols = list(header_df.columns)
-            seq_col = _infer_seq_column(cols)
-            field_cols = _infer_field_columns(cols, sheet_name)
-            unknown_cols = _preflight_unknown_excel_columns(cols, sheet_name, seq_col)
+            pdf, seq_col, field_cols, unknown_cols = _read_target_sheet_dataframe(xls, sheet_name)
             if unknown_cols:
                 any_target_blocking = True
                 detail = _format_unknown_columns_message(unknown_cols)
@@ -625,8 +675,6 @@ def _parse_excel_worker(excel_path: str, target_sheet_keys: list[str] | None = N
                     }
                 )
                 continue
-            usecols = _try_infer_usecols(cols, seq_col, field_cols)
-            pdf = pd.read_excel(xls, sheet_name=sheet_name, dtype=str, usecols=usecols)
         except Exception as exc:
             any_target_blocking = True
             sheets_payload.append(
@@ -659,7 +707,7 @@ def _parse_excel_worker(excel_path: str, target_sheet_keys: list[str] | None = N
             pdf["序号"] = pd.NA
 
         # raw：保留原始列（仅做缺失归一化 + 序号列），供审计追溯；标准字段与溯源列另写到标准 ODS
-        raw_pdf = pdf.copy()
+        raw_pdf = pdf.copy() if _WRITE_RAW_PARQUET else None
 
         # 标准字段最小映射：ODS 保留为字符串/NULL（强类型解析下沉到 DWD）
         def _get_col(name: str) -> pd.Series:
@@ -746,7 +794,7 @@ def _parse_excel_worker(excel_path: str, target_sheet_keys: list[str] | None = N
         valid_df = pdf.loc[valid_mask].copy()
         if not _KEEP_EXCEL_SOURCE_COLUMNS:
             valid_df = _drop_redundant_source_columns(valid_df, field_cols, seq_col)
-        raw_valid_df = raw_pdf.loc[valid_mask].copy() if _WRITE_RAW_PARQUET else None
+        raw_valid_df = raw_pdf.loc[valid_mask].copy() if raw_pdf is not None else None
         total_valid_rows += len(valid_df)
         total_reject_rows += int(reject_mask.sum())
 
@@ -861,6 +909,77 @@ def _write_parquet_atomic(df: pl.DataFrame, out_path: Path, compression: str = "
     os.replace(tmp_path, out_path)
 
 
+class _ImportProgressEmitter:
+    """导入阶段 progress / heartbeat，服务端限流避免刷爆事件流。"""
+
+    HEARTBEAT_INTERVAL = 4.0
+
+    def __init__(self, emit_event: Any | None) -> None:
+        self._emit = emit_event
+        self._last_emit_mono = 0.0
+        self._ctx: dict[str, Any] = {}
+
+    def set_context(self, **kwargs: Any) -> None:
+        for k, v in kwargs.items():
+            if v is not None:
+                self._ctx[k] = v
+
+    def _payload(self, **extra: Any) -> dict[str, Any]:
+        out = {k: v for k, v in self._ctx.items() if v is not None}
+        for k, v in extra.items():
+            if v is not None:
+                out[k] = v
+        return out
+
+    def heartbeat(self, *, force: bool = False, **extra: Any) -> None:
+        if self._emit is None:
+            return
+        now = time.monotonic()
+        if not force and now - self._last_emit_mono < self.HEARTBEAT_INTERVAL:
+            return
+        self._last_emit_mono = now
+        try:
+            self._emit("import_heartbeat", self._payload(**extra))
+        except Exception:
+            return
+
+    def progress(self, *, force: bool = False, **extra: Any) -> None:
+        if self._emit is None:
+            return
+        now = time.monotonic()
+        if not force and now - self._last_emit_mono < self.HEARTBEAT_INTERVAL:
+            return
+        self._last_emit_mono = now
+        try:
+            self._emit("import_progress", self._payload(**extra))
+        except Exception:
+            return
+
+
+class _HeartbeatGuard:
+    """在长阻塞操作期间后台定时 heartbeat。"""
+
+    def __init__(self, emitter: _ImportProgressEmitter, *, interval: float = 4.0) -> None:
+        self._emitter = emitter
+        self._interval = interval
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def __enter__(self) -> _HeartbeatGuard:
+        def _loop() -> None:
+            while not self._stop.wait(self._interval):
+                self._emitter.heartbeat()
+
+        self._thread = threading.Thread(target=_loop, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=1.5)
+
+
 def load_excel_batch_to_ods(
     excel_paths: list[str],
     ods_dir: str,
@@ -882,7 +1001,7 @@ def load_excel_batch_to_ods(
     当提供 `conn` 时，会写入 ODS 导入元数据：
     - `ods_batch_state`：running/success/failed
     - `ods_load_log`：按 (import_batch_id, import_session_id) 粒度记录
-    - `ods_file_fingerprint`：基于 file_hash 的重复导入软拦截（成功/警告视为成功）
+    - `ods_file_fingerprint`：基于 file_hash 的重复导入软拦截；force_reimport 时按同文件覆盖（先写新再删旧）
     """
     worker_count = import_workers
     if worker_count is None:
@@ -923,6 +1042,7 @@ def load_excel_batch_to_ods(
     # - 预检阶段任何目标 Sheet 失败 => file_blocking=True，不写出
     # - 写出阶段使用 staging；全部写成功后 commit；任一失败则清理 staging，不产生部分写入
     atomic_b = bool(target_sheet_keys)
+    progress_emitter = _ImportProgressEmitter(emit_event)
 
     def _emit_sheet_stage(
         *,
@@ -933,6 +1053,9 @@ def load_excel_batch_to_ods(
         state: str,
         message: str | None = None,
         exception_type: str | None = None,
+        rows_processed: int | None = None,
+        rows_total: int | None = None,
+        rows_written: int | None = None,
     ) -> None:
         if emit_event is None:
             return
@@ -948,7 +1071,28 @@ def load_excel_batch_to_ods(
                 payload["message"] = message
             if exception_type:
                 payload["exception_type"] = exception_type
+            if rows_processed is not None:
+                payload["rows_processed"] = int(rows_processed)
+            if rows_total is not None:
+                payload["rows_total"] = int(rows_total)
+            if rows_written is not None:
+                payload["rows_written"] = int(rows_written)
             emit_event("sheet_stage", payload)
+            if state == "running":
+                progress_emitter.set_context(
+                    file_key=file_key,
+                    file_name=file_name,
+                    sheet=sheet,
+                    stage=stage,
+                )
+                progress_emitter.progress(
+                    sheet=sheet,
+                    stage=stage,
+                    message=message,
+                    rows_processed=rows_processed,
+                    rows_total=rows_total,
+                    rows_written=rows_written,
+                )
         except Exception:
             return
 
@@ -963,9 +1107,14 @@ def load_excel_batch_to_ods(
                 "reason": f"文件不存在: {excel_path}",
                 "exception_type": "FileNotFoundError",
             }
+        file_key = str(path.resolve())
+        file_name = path.name
         try:
             file_hash = _compute_file_hash(path)
-            xls = pd.ExcelFile(path)
+            progress_emitter.set_context(file_key=file_key, file_name=file_name)
+            progress_emitter.heartbeat(force=True, stage="read_excel", message="opening workbook")
+            with _HeartbeatGuard(progress_emitter):
+                xls = _open_excel_file(path)
         except Exception as exc:
             return {
                 "file_name": path.name,
@@ -984,9 +1133,6 @@ def load_excel_batch_to_ods(
         total_valid_rows = 0
         total_reject_rows = 0
 
-        file_key = str(path.resolve())
-        file_name = path.name
-
         for sheet_name in xls.sheet_names:
             if not _match_target_sheet(sheet_name, target_keys):
                 continue
@@ -1001,11 +1147,8 @@ def load_excel_batch_to_ods(
                 state="running",
             )
             try:
-                header_df = pd.read_excel(xls, sheet_name=sheet_name, dtype=str, nrows=0)
-                cols = list(header_df.columns)
-                seq_col = _infer_seq_column(cols)
-                field_cols = _infer_field_columns(cols, sheet_name)
-                unknown_cols = _preflight_unknown_excel_columns(cols, sheet_name, seq_col)
+                with _HeartbeatGuard(progress_emitter):
+                    pdf, seq_col, field_cols, unknown_cols = _read_target_sheet_dataframe(xls, sheet_name)
                 if unknown_cols:
                     any_target_blocking = True
                     detail = _format_unknown_columns_message(unknown_cols)
@@ -1052,10 +1195,16 @@ def load_excel_batch_to_ods(
                     sheet=sheet_name,
                     stage="column_preflight",
                     state="pass",
-                    message=f"cols={len(cols)}",
+                    message=f"cols={len(pdf.columns)}",
                 )
-                usecols = _try_infer_usecols(cols, seq_col, field_cols)
-                pdf = pd.read_excel(xls, sheet_name=sheet_name, dtype=str, usecols=usecols)
+                progress_emitter.progress(
+                    force=True,
+                    sheet=sheet_name,
+                    stage="read_excel",
+                    rows_processed=len(pdf),
+                    rows_total=len(pdf),
+                    message=f"rows={len(pdf)}",
+                )
                 _emit_sheet_stage(
                     file_key=file_key,
                     file_name=file_name,
@@ -1063,6 +1212,8 @@ def load_excel_batch_to_ods(
                     stage="read_excel",
                     state="pass",
                     message=f"rows={len(pdf)}",
+                    rows_processed=len(pdf),
+                    rows_total=len(pdf),
                 )
             except Exception as exc:
                 any_target_blocking = True
@@ -1102,7 +1253,7 @@ def load_excel_batch_to_ods(
                 pdf["序号"] = pd.NA
 
             # raw：保留原始列（仅做缺失归一化 + 序号列），供审计追溯；标准字段与溯源列另写到标准 ODS
-            raw_pdf = pdf.copy()
+            raw_pdf = pdf.copy() if _WRITE_RAW_PARQUET else None
 
             def _get_col(name: str) -> pd.Series:
                 col = field_cols.get(name)
@@ -1173,7 +1324,7 @@ def load_excel_batch_to_ods(
             valid_df = pdf.loc[valid_mask].copy()
             if not _KEEP_EXCEL_SOURCE_COLUMNS:
                 valid_df = _drop_redundant_source_columns(valid_df, field_cols, seq_col)
-            raw_valid_df = raw_pdf.loc[valid_mask].copy() if _WRITE_RAW_PARQUET else None
+            raw_valid_df = raw_pdf.loc[valid_mask].copy() if raw_pdf is not None else None
             total_valid_rows += len(valid_df)
             total_reject_rows += int(reject_mask.sum())
 
@@ -1184,6 +1335,16 @@ def load_excel_batch_to_ods(
                 stage="format_check",
                 state="pass",
                 message=f"valid={len(valid_df)} reject={int(reject_mask.sum())}",
+                rows_processed=rows_loaded,
+                rows_total=rows_loaded,
+            )
+            progress_emitter.progress(
+                force=True,
+                sheet=sheet_name,
+                stage="format_check",
+                rows_processed=rows_loaded,
+                rows_total=rows_loaded,
+                message=f"valid={len(valid_df)}",
             )
 
             sheets_payload.append(
@@ -1308,23 +1469,23 @@ def load_excel_batch_to_ods(
             # 序号2：同一个 Excel 文件内，同一 table_type 的 sheet 写出顺序（从 1 开始）
             table_type_sheet_seq2: dict[str, int] = {}
 
-            # 重复导入软拦截：若历史为“成功/警告”，则跳过写出（仍保留解析日志）
+            # 重复导入软拦截：若历史为“成功/警告”且落地仍在，则跳过写出（仍保留解析日志）
+            # force_reimport=True：同文件覆盖（先写新，成功后再删旧并改归属），不在此跳过
             file_hash = parse_result.get("file_hash")
-            if conn is not None and file_hash and (not force_reimport):
-                exists = conn.execute(
-                    """
-                    SELECT first_success_import_batch_id, first_success_import_session_id, last_status
-                    FROM ods_file_fingerprint
-                    WHERE file_hash=?
-                    """,
-                    [file_hash],
-                ).fetchone()
-                if exists is not None and exists[2] in ("成功", "警告"):
-                    # 若历史 batch 的 parquet 已被手工删除，则不应继续“跳过重复”，应允许重导以修复口径。
-                    dup_batch = exists[0]
-                    if dup_batch and _any_existing_parquet_for_batch(conn, str(dup_batch)):
-                        logs.append(
-                            {
+            prior_landing: dict[str, Any] | None = None
+            if conn is not None and file_hash:
+                try:
+                    from src.services.ods_overwrite import prior_landing_still_present, resolve_prior_file_landing
+
+                    if force_reimport:
+                        prior_landing = resolve_prior_file_landing(conn, file_hash=str(file_hash))
+                    else:
+                        still_present, prior_landing = prior_landing_still_present(
+                            conn, file_hash=str(file_hash)
+                        )
+                        if still_present and prior_landing:
+                            logs.append(
+                                {
                                     "import_batch_id": batch_id,
                                     "import_session_id": session_id,
                                     "load_time": ingest_ts,
@@ -1334,24 +1495,75 @@ def load_excel_batch_to_ods(
                                     "status": "跳过重复",
                                     "file_blocking": False,
                                     "is_duplicate": True,
-                                    "duplicate_of_batch": exists[0],
+                                    "duplicate_of_batch": prior_landing.get("batch_id"),
+                                    "duplicate_of_session": prior_landing.get("session_id"),
                                     "is_force_reimport": False,
                                     "force_reason": None,
                                     "rows_loaded": parse_result.get("rows_loaded", 0),
                                     "rows_written_ods": 0,
-                                    "rows_dropped_within_file": parse_result.get("rows_dropped_within_file", 0),
+                                    "rows_dropped_within_file": parse_result.get(
+                                        "rows_dropped_within_file", 0
+                                    ),
                                     "reject_row_ranges": [],
                                     "reject_row_samples": [],
                                     "written_parquet_files": [],
-                            }
-                        )
-                        total_rows += parse_result.get("rows_loaded", 0)
-                        success_count += 1
-                        continue
-                    # 否则：指纹存在但历史 parquet 不在（疑似被清理），允许继续写出，并在本次日志里提示
-                    auto_reimport_due_to_missing_parquet = True
-                    auto_reimport_duplicate_of_batch = str(dup_batch) if dup_batch else None
-                    # 注：不在这里 continue，继续进入写出流程（相当于“自动重导”）
+                                }
+                            )
+                            total_rows += parse_result.get("rows_loaded", 0)
+                            success_count += 1
+                            continue
+                        if prior_landing and not still_present:
+                            auto_reimport_due_to_missing_parquet = True
+                            auto_reimport_duplicate_of_batch = (
+                                str(prior_landing.get("batch_id") or "") or None
+                            )
+                except Exception:
+                    prior_landing = None
+                    if not force_reimport:
+                        try:
+                            exists = conn.execute(
+                                """
+                                SELECT first_success_import_batch_id, last_status
+                                from ods_file_fingerprint
+                                WHERE file_hash=?
+                                """,
+                                [file_hash],
+                            ).fetchone()
+                            if (
+                                exists is not None
+                                and exists[1] in ("成功", "警告")
+                                and exists[0]
+                                and _any_existing_parquet_for_batch(conn, str(exists[0]))
+                            ):
+                                logs.append(
+                                    {
+                                        "import_batch_id": batch_id,
+                                        "import_session_id": session_id,
+                                        "load_time": ingest_ts,
+                                        "file_name": parse_result["file_name"],
+                                        "source_excel_file": parse_result["source_excel_file"],
+                                        "file_hash": file_hash,
+                                        "status": "跳过重复",
+                                        "file_blocking": False,
+                                        "is_duplicate": True,
+                                        "duplicate_of_batch": exists[0],
+                                        "is_force_reimport": False,
+                                        "force_reason": None,
+                                        "rows_loaded": parse_result.get("rows_loaded", 0),
+                                        "rows_written_ods": 0,
+                                        "rows_dropped_within_file": parse_result.get(
+                                            "rows_dropped_within_file", 0
+                                        ),
+                                        "reject_row_ranges": [],
+                                        "reject_row_samples": [],
+                                        "written_parquet_files": [],
+                                    }
+                                )
+                                total_rows += parse_result.get("rows_loaded", 0)
+                                success_count += 1
+                                continue
+                        except Exception:
+                            pass
 
             # staging：按文件隔离，确保单文件全/不（B）
             staging_file_dir: Path | None = None
@@ -1451,8 +1663,11 @@ def load_excel_batch_to_ods(
                             sheet=str(sheet_payload.get("sheet") or ""),
                             stage="write_ods",
                             state="running",
+                            rows_processed=len(valid_df),
+                            rows_total=len(valid_df),
                         )
-                        _write_parquet_atomic(df, stage_out_path, compression=compression)
+                        with _HeartbeatGuard(progress_emitter):
+                            _write_parquet_atomic(df, stage_out_path, compression=compression)
                         wrote_any = True
                         _emit_sheet_stage(
                             file_key=source_excel_file,
@@ -1461,6 +1676,9 @@ def load_excel_batch_to_ods(
                             stage="write_ods",
                             state="pass",
                             message=f"rows={len(valid_df)}",
+                            rows_written=len(valid_df),
+                            rows_processed=len(valid_df),
+                            rows_total=len(valid_df),
                         )
                         seq_no_1 = excel_seq_map.get(source_excel_file, 1)
                         entry = {
@@ -1756,39 +1974,97 @@ def load_excel_batch_to_ods(
                 written_parquet_paths.extend(written_files)
                 written_raw_parquet_paths.extend(written_raw_files)
                 total_rows += parse_result.get("rows_loaded", 0)
-                final_status = parse_result.get("status", "成功")
+                # 以写入日志的最终状态为准（含兼容写出/自动重导降为「警告」）
+                final_status = str(logs[-1].get("status") or parse_result.get("status") or "成功")
                 if final_status == "警告":
                     warn_count += 1
                     success_count += 1
                 elif final_status == "成功":
                     success_count += 1
 
-                # 更新指纹表（成功/警告写出后记录）
-                if conn is not None and file_hash and final_status in ("成功", "警告"):
-                    exists = conn.execute(
-                        """
-                        SELECT first_success_import_batch_id, first_success_import_session_id
-                        FROM ods_file_fingerprint
-                        WHERE file_hash=?
-                        """,
-                        [file_hash],
-                    ).fetchone()
-                    first_batch = batch_id if exists is None else (exists[0] or batch_id)
-                    first_session = session_id if exists is None else (exists[1] or session_id)
-                    conn.execute(
-                        """
-                        INSERT OR REPLACE INTO ods_file_fingerprint(
-                            file_hash,
-                            first_success_import_batch_id,
-                            first_success_import_session_id,
-                            last_status,
-                            last_seen_at,
-                            updated_at
+                # 同文件覆盖：新落地成功后再删旧路径并摘掉旧会话引用
+                overwrite_meta: dict[str, Any] = {}
+                if (
+                    conn is not None
+                    and force_reimport
+                    and file_hash
+                    and prior_landing
+                    and final_status in ("成功", "警告")
+                ):
+                    try:
+                        from src.services.ods_overwrite import finalize_same_file_overwrite
+
+                        overwrite_meta = finalize_same_file_overwrite(
+                            conn,
+                            file_hash=str(file_hash),
+                            prior=prior_landing,
+                            new_batch_id=batch_id,
+                            new_session_id=session_id,
+                            new_parquet_paths=written_files,
+                            new_raw_parquet_paths=written_raw_files,
                         )
-                        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                        """,
-                        [file_hash, first_batch, first_session, final_status],
-                    )
+                        logs[-1]["overwrite"] = overwrite_meta
+                        logs[-1]["overwrite_of_batch"] = overwrite_meta.get("prior_batch_id")
+                        logs[-1]["overwrite_of_session"] = overwrite_meta.get("prior_session_id")
+                        logs[-1]["overwrite_removed_parquet_files"] = (
+                            overwrite_meta.get("removed_parquet_paths") or []
+                        )
+                        if overwrite_meta.get("overwrite_applied"):
+                            extra = logs[-1].get("reason")
+                            tip = (
+                                f"已覆盖同文件旧落地"
+                                f"（{overwrite_meta.get('prior_batch_id')}/"
+                                f"{overwrite_meta.get('prior_session_id')}）"
+                            )
+                            logs[-1]["reason"] = f"{extra}；{tip}" if extra else tip
+                    except Exception as ow_exc:
+                        logs[-1]["overwrite_error"] = f"{type(ow_exc).__name__}: {ow_exc}"
+
+                # 更新指纹表（成功/警告写出后记录当前归属）
+                if conn is not None and file_hash and final_status in ("成功", "警告"):
+                    try:
+                        from src.services.ods_overwrite import upsert_fingerprint_after_success
+
+                        upsert_fingerprint_after_success(
+                            conn,
+                            file_hash=str(file_hash),
+                            batch_id=batch_id,
+                            session_id=session_id,
+                            status=final_status,
+                            parquet_paths=written_files,
+                            raw_parquet_paths=written_raw_files,
+                        )
+                    except Exception:
+                        try:
+                            exists = conn.execute(
+                                """
+                                SELECT first_success_import_batch_id, first_success_import_session_id
+                                from ods_file_fingerprint
+                                WHERE file_hash=?
+                                """,
+                                [file_hash],
+                            ).fetchone()
+                            first_batch = batch_id if exists is None else (exists[0] or batch_id)
+                            first_session = (
+                                session_id if exists is None else (exists[1] or session_id)
+                            )
+                            conn.execute(
+                                """
+                                INSERT OR REPLACE INTO ods_file_fingerprint(
+                                    file_hash,
+                                    first_success_import_batch_id,
+                                    first_success_import_session_id,
+                                    last_status,
+                                    last_seen_at,
+                                    updated_at
+                                )
+                                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                                """,
+                                [file_hash, first_batch, first_session, final_status],
+                            )
+                        except Exception:
+                            pass
+
         except Exception as exc:
             # 主进程处理阶段异常：按文件级失败记录，避免整批 flush 中断
             logs.append(

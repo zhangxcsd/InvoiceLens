@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Card } from '../components/Card'
 import { zhCN as t } from '../copy/zh-CN'
-import { deleteOdsPreviewImport, fetchOdsImportSessionSummary, fetchOdsPreviewBatches, odsPreviewBatchKey, postDwdBuild, postDwdForceRebuild, type OdsImportSessionSummary, type OdsPreviewBatchMeta } from '../config/localApi'
+import { deleteOdsPreviewImport, fetchOdsPreviewBatches, odsPreviewBatchKey, postDwdBuild, postDwdForceRebuild, type OdsPreviewBatchMeta } from '../config/localApi'
 import { openUrlInNewTab } from '../utils/navHelpers'
 import type { NavKey } from '../types'
 
@@ -22,7 +22,7 @@ type BatchGroup = {
   parquetPathCount: number
 }
 
-type HistoryType = 'excel_to_ods' | 'ods_to_dwd'
+type HistoryType = 'ods_to_dwd'
 
 type HistoryRecord = {
   id: string
@@ -87,38 +87,29 @@ function groupByBatch(list: OdsPreviewBatchMeta[]): BatchGroup[] {
   return out
 }
 
+function sessionHasDwd(m: OdsPreviewBatchMeta): boolean {
+  const wm = String(m.dwd_session_processed_at ?? '').trim()
+  const dwdRows = Number(m.dwd_header_rows ?? 0) + Number(m.dwd_detail_rows ?? 0)
+  return wm.length > 0 || dwdRows > 0
+}
+
+/** 数据工厂侧仅展示 ODS→DWD；Excel→ODS 落盘管理归「ODS数据管理」。 */
 function recordsFromGroups(groups: BatchGroup[]): HistoryRecord[] {
   const out: HistoryRecord[] = []
   for (const g of groups) {
+    if (!g.hasOdsToDwd) continue
+    const builtSessions = g.sessions.filter((s) => sessionHasDwd(s.meta)).length
     out.push({
-      id: `${g.batchId}::excel_to_ods`,
-      type: 'excel_to_ods',
+      id: `${g.batchId}::ods_to_dwd`,
+      type: 'ods_to_dwd',
       batchId: g.batchId,
       group: g,
-      successNumerator: g.successCount,
-      successDenominator: g.fileCount,
-      failCount: g.failCount,
-      warnCount: g.warnCount,
+      successNumerator: builtSessions,
+      successDenominator: g.sessions.length,
+      failCount: Math.max(0, g.sessions.length - builtSessions),
+      warnCount: 0,
       latestLoadTime: g.latestLoadTime,
     })
-    if (g.hasOdsToDwd) {
-      const builtSessions = g.sessions.filter((s) => {
-        const wm = String(s.meta.dwd_session_processed_at ?? '').trim()
-        const dwdRows = Number(s.meta.dwd_header_rows ?? 0) + Number(s.meta.dwd_detail_rows ?? 0)
-        return wm.length > 0 || dwdRows > 0
-      }).length
-      out.push({
-        id: `${g.batchId}::ods_to_dwd`,
-        type: 'ods_to_dwd',
-        batchId: g.batchId,
-        group: g,
-        successNumerator: builtSessions,
-        successDenominator: g.sessions.length,
-        failCount: Math.max(0, g.sessions.length - builtSessions),
-        warnCount: 0,
-        latestLoadTime: g.latestLoadTime,
-      })
-    }
   }
   out.sort((a, b) => String(b.latestLoadTime).localeCompare(String(a.latestLoadTime), 'zh-CN'))
   return out
@@ -132,21 +123,17 @@ export function ImportHistoryPage(props: { onNav: (k: NavKey) => void }) {
   const [selectedRecordId, setSelectedRecordId] = useState<string>('')
   const [selectedSessionId, setSelectedSessionId] = useState<string>('')
   const [q, setQ] = useState('')
-  const [typeFilter, setTypeFilter] = useState<'all' | HistoryType>('all')
+  /** 默认仅展示已加工到 DWD 的会话；勾选后可查看同批次内尚未加工的会话 */
+  const [includeUnprocessedSessions, setIncludeUnprocessedSessions] = useState(false)
 
   const [deleteDialog, setDeleteDialog] = useState<'session' | 'batch' | null>(null)
-  const [deleteAck, setDeleteAck] = useState(false)
   const [batchConfirmInput, setBatchConfirmInput] = useState('')
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [rerunBusy, setRerunBusy] = useState(false)
   const [rerunMsg, setRerunMsg] = useState('')
   const [deleteBusy, setDeleteBusy] = useState(false)
-  const [sessionSummary, setSessionSummary] = useState<OdsImportSessionSummary | null>(null)
-  const [sessionSummaryBusy, setSessionSummaryBusy] = useState(false)
-  const [sessionSummaryErr, setSessionSummaryErr] = useState<string | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
-  const summaryAbortRef = useRef<AbortController | null>(null)
   const seqRef = useRef(0)
 
   const reload = useCallback(async () => {
@@ -177,20 +164,35 @@ export function ImportHistoryPage(props: { onNav: (k: NavKey) => void }) {
     return () => abortRef.current?.abort()
   }, [reload])
 
-  const groups = useMemo(() => groupByBatch(list), [list])
+  const visibleList = useMemo(() => {
+    const dwdBatchIds = new Set(list.filter(sessionHasDwd).map((m) => String(m.batch_id || '')))
+    if (includeUnprocessedSessions) {
+      return list.filter((m) => dwdBatchIds.has(String(m.batch_id || '')))
+    }
+    return list.filter(sessionHasDwd)
+  }, [list, includeUnprocessedSessions])
+
+  const groups = useMemo(() => groupByBatch(visibleList), [visibleList])
   const records = useMemo(() => recordsFromGroups(groups), [groups])
 
   const filteredRecords = useMemo(() => {
     const qq = q.trim().toLowerCase()
     return records.filter((r) => {
-      if (typeFilter !== 'all' && r.type !== typeFilter) return false
       if (!qq) return true
       return (
         r.batchId.toLowerCase().includes(qq) ||
         r.group.sessions.some((s) => s.meta.session_id.toLowerCase().includes(qq))
       )
     })
-  }, [records, q, typeFilter])
+  }, [records, q])
+
+  const unprocessedHiddenCount = useMemo(() => {
+    if (includeUnprocessedSessions) return 0
+    const dwdBatchIds = new Set(list.filter(sessionHasDwd).map((m) => String(m.batch_id || '')))
+    return list.filter((m) => dwdBatchIds.has(String(m.batch_id || '')) && !sessionHasDwd(m)).length
+  }, [list, includeUnprocessedSessions])
+
+  const hasAnyDwd = useMemo(() => list.some(sessionHasDwd), [list])
 
   useEffect(() => {
     if (filteredRecords.length === 0) return
@@ -216,42 +218,10 @@ export function ImportHistoryPage(props: { onNav: (k: NavKey) => void }) {
     return currentGroup.sessions.find((s) => s.meta.session_id === selectedSessionId) ?? null
   }, [currentGroup, selectedSessionId])
 
-  useEffect(() => {
-    summaryAbortRef.current?.abort()
-    if (!currentGroup || !currentSession?.meta.session_id || currentRecord?.type !== 'excel_to_ods') {
-      setSessionSummary(null)
-      setSessionSummaryErr(null)
-      setSessionSummaryBusy(false)
-      return
-    }
-    const ac = new AbortController()
-    summaryAbortRef.current = ac
-    setSessionSummaryBusy(true)
-    setSessionSummaryErr(null)
-    void fetchOdsImportSessionSummary(
-      {
-        batchId: currentGroup.batchId,
-        sessionId: currentSession.meta.session_id,
-        sampleLimit: 30,
-      },
-      ac.signal,
-    ).then((res) => {
-      if (ac.signal.aborted) return
-      setSessionSummaryBusy(false)
-      if (!res.ok) {
-        setSessionSummary(null)
-        setSessionSummaryErr(res.error?.message ?? t.importHistoryUi.sessionSummaryError)
-        return
-      }
-      setSessionSummary(res)
-    })
-    return () => ac.abort()
-  }, [currentGroup, currentSession, currentRecord?.type])
-
   const openPreviewInNewWindow = () => {
     if (!currentGroup || !currentRecord) return
     const url = new URL(window.location.href)
-    url.searchParams.set('nav', currentRecord.type === 'ods_to_dwd' ? 'dwd_data_preview' : 'import_wizard_preview')
+    url.searchParams.set('nav', 'dwd_data_preview')
     url.searchParams.set('batch_id', currentGroup.batchId)
     if (currentSession?.meta.session_id) url.searchParams.set('session_id', currentSession.meta.session_id)
     openUrlInNewTab(url.toString())
@@ -259,13 +229,11 @@ export function ImportHistoryPage(props: { onNav: (k: NavKey) => void }) {
 
   const openDeleteSession = () => {
     setDeleteError(null)
-    setDeleteAck(false)
     setBatchConfirmInput('')
     setDeleteDialog('session')
   }
   const openDeleteBatch = () => {
     setDeleteError(null)
-    setDeleteAck(false)
     setBatchConfirmInput('')
     setDeleteDialog('batch')
   }
@@ -273,7 +241,6 @@ export function ImportHistoryPage(props: { onNav: (k: NavKey) => void }) {
     if (deleteBusy) return
     setDeleteDialog(null)
     setDeleteError(null)
-    setDeleteAck(false)
     setBatchConfirmInput('')
   }
 
@@ -303,10 +270,6 @@ export function ImportHistoryPage(props: { onNav: (k: NavKey) => void }) {
 
   const runDelete = async () => {
     if (!currentGroup || !deleteDialog) return
-    if (!deleteAck) {
-      setDeleteError(t.importHistoryUi.deleteNeedAck)
-      return
-    }
     if (deleteDialog === 'batch' && batchConfirmInput.trim() !== currentGroup.batchId.trim()) {
       setDeleteError(t.importHistoryUi.deleteConfirmMismatch)
       return
@@ -360,6 +323,20 @@ export function ImportHistoryPage(props: { onNav: (k: NavKey) => void }) {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => props.onNav('ods_to_dwd_center')}
+            className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
+          >
+            {t.importHistoryUi.ctaOdsToDwd}
+          </button>
+          <button
+            type="button"
+            onClick={() => props.onNav('import_wizard_preview')}
+            className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
+          >
+            {t.importHistoryUi.ctaOdsPreview}
+          </button>
+          <button
+            type="button"
             disabled={busy}
             onClick={() => void reload()}
             className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent disabled:opacity-50"
@@ -378,7 +355,25 @@ export function ImportHistoryPage(props: { onNav: (k: NavKey) => void }) {
 
       {filteredRecords.length === 0 ? (
         <Card title={t.importHistoryUi.emptyCardTitle} className="shrink-0">
-          <p className="text-il-page-desc text-text-3">{t.importHistoryUi.emptyBody}</p>
+          <p className="text-il-page-desc text-text-3">
+            {!hasAnyDwd
+              ? t.importHistoryUi.emptyBody
+              : t.importHistoryUi.emptyFilteredBody.replace(
+                  '{n}',
+                  String(unprocessedHiddenCount || list.length),
+                )}
+          </p>
+          {hasAnyDwd && !includeUnprocessedSessions ? (
+            <label className="mt-3 inline-flex cursor-pointer items-center gap-2 text-il-meta text-text-2">
+              <input
+                type="checkbox"
+                checked={includeUnprocessedSessions}
+                onChange={(e) => setIncludeUnprocessedSessions(e.target.checked)}
+                className="rounded border-border"
+              />
+              <span>{t.importHistoryUi.includeUnprocessedSessions}</span>
+            </label>
+          ) : null}
         </Card>
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
@@ -397,21 +392,24 @@ export function ImportHistoryPage(props: { onNav: (k: NavKey) => void }) {
                     placeholder={t.importHistoryUi.searchPlaceholder}
                     className="min-w-[12rem] flex-1 rounded-[7px] border border-border bg-[#fafbfc] px-2.5 py-1.5 text-il-input text-text outline-none focus:border-accent sm:max-w-md"
                   />
-                  <label className="inline-flex items-center gap-1.5 text-il-meta text-text-3">
-                    <span>{t.importHistoryUi.typeFilterLabel}</span>
-                    <select
-                      value={typeFilter}
-                      onChange={(e) => setTypeFilter((e.target.value as 'all' | HistoryType) || 'all')}
-                      className="rounded-[7px] border border-border bg-[#fafbfc] px-2 py-1.5 text-[12px] text-text outline-none focus:border-accent"
-                    >
-                      <option value="all">{t.importHistoryUi.typeAll}</option>
-                      <option value="excel_to_ods">{t.importHistoryUi.typeExcelToOds}</option>
-                      <option value="ods_to_dwd">{t.importHistoryUi.typeOdsToDwd}</option>
-                    </select>
+                  <label
+                    className="inline-flex cursor-pointer items-center gap-1.5 text-il-meta text-text-3"
+                    title={t.importHistoryUi.includeUnprocessedSessionsHint}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={includeUnprocessedSessions}
+                      onChange={(e) => setIncludeUnprocessedSessions(e.target.checked)}
+                      className="rounded border-border"
+                    />
+                    <span>{t.importHistoryUi.includeUnprocessedSessions}</span>
                   </label>
                 </div>
                 <span className="text-il-meta text-text-3">
                   {t.importHistoryUi.totalHint.replace('{n}', String(filteredRecords.length))}
+                  {!includeUnprocessedSessions && unprocessedHiddenCount > 0
+                    ? t.importHistoryUi.hiddenUnprocessedHint.replace('{n}', String(unprocessedHiddenCount))
+                    : ''}
                 </span>
               </div>
             </div>
@@ -460,17 +458,9 @@ export function ImportHistoryPage(props: { onNav: (k: NavKey) => void }) {
                         title={`${g.batchId} · ${r.type}`}
                       >
                         <td className="whitespace-nowrap px-2.5 py-2 first:pl-4">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {r.type === 'excel_to_ods' ? (
-                              <span className="inline-flex items-center rounded border border-[#c8dff7] bg-[#f0f7ff] px-2 py-[1px] text-[11px] text-accent-mid">
-                                {t.importHistoryUi.typeExcelToOds}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center rounded border border-[#b7e4c8] bg-[#f0fdf4] px-2 py-[1px] text-[11px] text-[#0d5c2e]">
-                                {t.importHistoryUi.typeOdsToDwd}
-                              </span>
-                            )}
-                          </div>
+                          <span className="inline-flex items-center rounded border border-[#b7e4c8] bg-[#f0fdf4] px-2 py-[1px] text-[11px] text-[#0d5c2e]">
+                            {t.importHistoryUi.typeOdsToDwd}
+                          </span>
                         </td>
                         <td className="whitespace-nowrap px-2.5 py-2 font-mono text-[11px] text-text first:pl-4">
                           {g.batchId}
@@ -505,15 +495,9 @@ export function ImportHistoryPage(props: { onNav: (k: NavKey) => void }) {
                       <div className="text-il-meta text-text-3">{t.importHistoryUi.kpiBatchId}</div>
                       <div className="mt-0.5 font-mono text-[12px] font-semibold text-text">{currentGroup.batchId}</div>
                       <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                        {currentRecord?.type === 'excel_to_ods' ? (
-                          <span className="inline-flex items-center rounded border border-[#c8dff7] bg-[#f0f7ff] px-2 py-[1px] text-[11px] text-accent-mid">
-                            {t.importHistoryUi.typeExcelToOds}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center rounded border border-[#b7e4c8] bg-[#f0fdf4] px-2 py-[1px] text-[11px] text-[#0d5c2e]">
-                            {t.importHistoryUi.typeOdsToDwd}
-                          </span>
-                        )}
+                        <span className="inline-flex items-center rounded border border-[#b7e4c8] bg-[#f0fdf4] px-2 py-[1px] text-[11px] text-[#0d5c2e]">
+                          {t.importHistoryUi.typeOdsToDwd}
+                        </span>
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -630,162 +614,6 @@ export function ImportHistoryPage(props: { onNav: (k: NavKey) => void }) {
                     <div className="mt-3 text-il-meta leading-relaxed text-text-3">
                       {rerunMsg || t.importHistoryUi.detailFootnote}
                     </div>
-
-                    {currentRecord?.type === 'excel_to_ods' ? (
-                      <div className="mt-4 space-y-4 border-t border-border-light pt-4">
-                        {sessionSummaryBusy ? (
-                          <p className="text-il-meta text-text-3">{t.importHistoryUi.sessionSummaryLoading}</p>
-                        ) : null}
-                        {sessionSummaryErr ? (
-                          <p className="text-il-meta text-danger">
-                            {t.importHistoryUi.sessionSummaryError}：{sessionSummaryErr}
-                          </p>
-                        ) : null}
-                        {!sessionSummaryBusy && sessionSummary?.ok ? (
-                          <>
-                            <div>
-                              <div className="mb-2 text-il-label font-medium text-text-2">
-                                {t.importHistoryUi.formatSnapshotTitle}
-                              </div>
-                              {sessionSummary.field_mapping_template ? (
-                                <dl className="grid grid-cols-1 gap-2 text-[12px] sm:grid-cols-3">
-                                  <div>
-                                    <dt className="text-text-3">{t.importHistoryUi.formatTemplateId}</dt>
-                                    <dd className="mt-0.5 font-mono text-text-2">
-                                      {sessionSummary.field_mapping_template.template_id || '—'}
-                                    </dd>
-                                  </div>
-                                  <div>
-                                    <dt className="text-text-3">{t.importHistoryUi.formatTemplateName}</dt>
-                                    <dd className="mt-0.5 text-text-2">
-                                      {sessionSummary.field_mapping_template.template_name || '—'}
-                                    </dd>
-                                  </div>
-                                  <div>
-                                    <dt className="text-text-3">{t.importHistoryUi.formatTemplateUpdated}</dt>
-                                    <dd className="mt-0.5 text-text-2">
-                                      {sessionSummary.field_mapping_template.template_updated_at || '—'}
-                                    </dd>
-                                  </div>
-                                </dl>
-                              ) : (
-                                <p className="text-il-meta text-text-3">{t.importHistoryUi.formatSnapshotEmpty}</p>
-                              )}
-                            </div>
-
-                            <div>
-                              <div className="mb-2 text-il-label font-medium text-text-2">
-                                {t.importHistoryUi.failureAggTitle}
-                              </div>
-                              {sessionSummary.failure_summary ? (
-                                <div className="mb-3 grid grid-cols-2 gap-2 text-[12px] sm:grid-cols-4">
-                                  <div className="rounded border border-border-light bg-[#fafbfc] px-2 py-1.5">
-                                    <div className="text-text-3">{t.importHistoryUi.failureFileCount}</div>
-                                    <div className="font-semibold tabular-nums text-text-2">
-                                      {sessionSummary.failure_summary.import_file_count}
-                                    </div>
-                                  </div>
-                                  <div className="rounded border border-border-light bg-[#fafbfc] px-2 py-1.5">
-                                    <div className="text-text-3">{t.importHistoryUi.failureBlockingCount}</div>
-                                    <div className="font-semibold tabular-nums text-text-2">
-                                      {sessionSummary.failure_summary.file_blocking_count}
-                                    </div>
-                                  </div>
-                                  <div className="rounded border border-border-light bg-[#fafbfc] px-2 py-1.5">
-                                    <div className="text-text-3">{t.importHistoryUi.failureRowRejectCount}</div>
-                                    <div className="font-semibold tabular-nums text-text-2">
-                                      {sessionSummary.failure_summary.row_reject_count}
-                                    </div>
-                                  </div>
-                                  <div className="rounded border border-border-light bg-[#fafbfc] px-2 py-1.5">
-                                    <div className="text-text-3">{t.importHistoryUi.failureRejectSampleCount}</div>
-                                    <div className="font-semibold tabular-nums text-text-2">
-                                      {sessionSummary.failure_summary.reject_sample_count}
-                                    </div>
-                                  </div>
-                                </div>
-                              ) : null}
-
-                              {(sessionSummary.fail_files?.length ?? 0) > 0 ? (
-                                <div className="mb-3">
-                                  <div className="mb-1 text-il-meta text-text-3">{t.importHistoryUi.failFilesTitle}</div>
-                                  <div className="max-h-40 overflow-auto rounded border border-border-light">
-                                    <table className="w-full min-w-[480px] border-collapse text-left text-[11px]">
-                                      <thead className="bg-[#f5f8fc] text-text-3">
-                                        <tr>
-                                          <th className="px-2 py-1 font-medium">{t.importHistoryUi.colFailFile}</th>
-                                          <th className="px-2 py-1 font-medium">{t.importHistoryUi.colFailStatus}</th>
-                                          <th className="px-2 py-1 font-medium">{t.importHistoryUi.colFailReason}</th>
-                                        </tr>
-                                      </thead>
-                                      <tbody>
-                                        {(sessionSummary.fail_files ?? []).map((f, i) => (
-                                          <tr key={`${f.file_name}-${i}`} className="border-t border-border-light/80">
-                                            <td className="px-2 py-1 font-mono">{f.file_name || '—'}</td>
-                                            <td className="px-2 py-1">{f.status}</td>
-                                            <td className="px-2 py-1 text-text-2">{f.reason || '—'}</td>
-                                          </tr>
-                                        ))}
-                                      </tbody>
-                                    </table>
-                                  </div>
-                                </div>
-                              ) : null}
-
-                              {(sessionSummary.reject_row_samples?.length ?? 0) > 0 ? (
-                                <div className="mb-3">
-                                  <div className="mb-1 text-il-meta text-text-3">{t.importHistoryUi.rejectSamplesTitle}</div>
-                                  <div className="max-h-48 overflow-auto rounded border border-border-light">
-                                    <table className="w-full min-w-[560px] border-collapse text-left text-[11px]">
-                                      <thead className="bg-[#f5f8fc] text-text-3">
-                                        <tr>
-                                          <th className="px-2 py-1 font-medium">{t.importHistoryUi.colRejectSeq}</th>
-                                          <th className="px-2 py-1 font-medium">{t.importHistoryUi.colRejectSheet}</th>
-                                          <th className="px-2 py-1 font-medium">{t.importHistoryUi.colRejectField}</th>
-                                          <th className="px-2 py-1 font-medium">{t.importHistoryUi.colRejectReason}</th>
-                                        </tr>
-                                      </thead>
-                                      <tbody>
-                                        {(sessionSummary.reject_row_samples ?? []).map((s, i) => (
-                                          <tr key={`${s.seq_no}-${i}`} className="border-t border-border-light/80">
-                                            <td className="px-2 py-1 tabular-nums">{s.seq_no ?? '—'}</td>
-                                            <td className="px-2 py-1">{s.sheet || '—'}</td>
-                                            <td className="px-2 py-1">{s.field || '—'}</td>
-                                            <td className="px-2 py-1 text-text-2">{s.reason}</td>
-                                          </tr>
-                                        ))}
-                                      </tbody>
-                                    </table>
-                                  </div>
-                                </div>
-                              ) : null}
-
-                              {(sessionSummary.reject_row_ranges?.length ?? 0) > 0 ? (
-                                <div>
-                                  <div className="mb-1 text-il-meta text-text-3">{t.importHistoryUi.rejectRangesTitle}</div>
-                                  <ul className="list-inside list-disc space-y-1 text-[11px] text-text-2">
-                                    {(sessionSummary.reject_row_ranges ?? []).map((r, i) => (
-                                      <li key={`${r.seq_no_start}-${i}`}>
-                                        {t.importHistoryUi.colRejectRange} {r.seq_no_start}–{r.seq_no_end}：{r.reason}
-                                        {r.source_excel_file ? `（${r.source_excel_file}）` : ''}
-                                      </li>
-                                    ))}
-                                  </ul>
-                                </div>
-                              ) : null}
-
-                              {!sessionSummaryBusy &&
-                              !sessionSummaryErr &&
-                              (sessionSummary.fail_files?.length ?? 0) === 0 &&
-                              (sessionSummary.reject_row_samples?.length ?? 0) === 0 &&
-                              (sessionSummary.reject_row_ranges?.length ?? 0) === 0 ? (
-                                <p className="text-il-meta text-text-3">{t.importHistoryUi.sessionSummaryEmpty}</p>
-                              ) : null}
-                            </div>
-                          </>
-                        ) : null}
-                      </div>
-                    ) : null}
                   </div>
                 </>
               )}
@@ -812,16 +640,6 @@ export function ImportHistoryPage(props: { onNav: (k: NavKey) => void }) {
             <p className="mb-3 text-il-page-desc leading-relaxed text-text-2">
               {deleteDialog === 'batch' ? t.importHistoryUi.deleteDialogBatchBody : t.importHistoryUi.deleteDialogSessionBody}
             </p>
-            <label className="mb-3 flex cursor-pointer items-start gap-2 text-il-meta text-text-2">
-              <input
-                type="checkbox"
-                checked={deleteAck}
-                onChange={(e) => setDeleteAck(e.target.checked)}
-                disabled={deleteBusy}
-                className="mt-0.5 h-3.5 w-3.5 rounded border-border text-accent focus:ring-accent"
-              />
-              <span>{t.importHistoryUi.deleteAckCheckbox}</span>
-            </label>
             {deleteDialog === 'batch' ? (
               <div className="mb-3">
                 <label className="mb-1 block text-il-label font-medium text-text-2">{t.importHistoryUi.deleteConfirmInputLabel}</label>

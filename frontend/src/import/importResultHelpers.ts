@@ -1,4 +1,4 @@
-import type { PickedExcel } from '../components/UploadZone'
+import { queueExcelName, type PickedExcel } from '../components/UploadZone'
 import type { ImportEvent, ImportFailureRecord } from './eventTypes'
 
 export type ImportRunSnapshot = {
@@ -18,6 +18,9 @@ export type ImportRunSnapshot = {
     template_name: string
     template_updated_at?: string
   }
+  /** 本机 API 落盘的导入报告路径（data/import_reports/...） */
+  importReportJsonPath?: string
+  importReportRelativePath?: string
 }
 
 export type ImportFieldMappingTemplateMeta = NonNullable<ImportRunSnapshot['fieldMappingTemplate']>
@@ -25,10 +28,23 @@ export type ImportFieldMappingTemplateMeta = NonNullable<ImportRunSnapshot['fiel
 export function extractImportSessionMeta(events: ImportEvent[]): {
   importSessionId?: string
   fieldMappingTemplate?: ImportFieldMappingTemplateMeta
+  importReportJsonPath?: string
+  importReportRelativePath?: string
 } {
   let importSessionId: string | undefined
   let fieldMappingTemplate: ImportFieldMappingTemplateMeta | undefined
+  let importReportJsonPath: string | undefined
+  let importReportRelativePath: string | undefined
   for (const ev of events) {
+    if (ev.type === 'import_report_written') {
+      if (ev.payload.ok) {
+        const jp = String(ev.payload.json_path ?? '').trim()
+        const rp = String(ev.payload.relative_json ?? '').trim()
+        if (jp) importReportJsonPath = jp
+        if (rp) importReportRelativePath = rp
+      }
+      continue
+    }
     if (ev.type !== 'session_start' && ev.type !== 'session_end') continue
     const p = ev.payload as Record<string, unknown>
     const sid = String(p.import_session_id ?? ev.import_session_id ?? '').trim()
@@ -46,7 +62,12 @@ export function extractImportSessionMeta(events: ImportEvent[]): {
       }
     }
   }
-  return { importSessionId, fieldMappingTemplate }
+  return {
+    importSessionId,
+    fieldMappingTemplate,
+    importReportJsonPath,
+    importReportRelativePath,
+  }
 }
 
 function escapeCsvCell(v: unknown): string {
@@ -146,5 +167,5 @@ export function getFailedQueueRows(snapshot: ImportRunSnapshot): PickedExcel[] {
     return [...idxSet].sort((a, b) => a - b).map((i) => snapshot.runQueue[i]).filter(Boolean)
   }
   const names = new Set(snapshot.failures.map((f) => f.file_name))
-  return snapshot.runQueue.filter((r) => names.has(r.file.name))
+  return snapshot.runQueue.filter((r) => names.has(queueExcelName(r)))
 }

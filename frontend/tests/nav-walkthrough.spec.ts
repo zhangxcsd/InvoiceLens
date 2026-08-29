@@ -4,7 +4,9 @@ import { expect, test } from '@playwright/test'
 const NAV_KEYS = [
   'import_wizard_upload',
   'import_wizard_preview',
+  'import_wizard_ods_overview',
   'import_wizard_format_check',
+  'import_wizard_history',
   'ods_to_dwd_center',
   'dwd_to_dim_center',
   'dwd_data_preview',
@@ -77,6 +79,7 @@ const LIVE_PAGES_NO_PROTOTYPE_BADGE = [
   'dim_audited_registry',
   'dim_audited_contribution',
   'import_history',
+  'import_wizard_history',
   'users_list',
   'overview_summary',
   'overview_trend',

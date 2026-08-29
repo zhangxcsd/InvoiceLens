@@ -3,6 +3,7 @@ import {
   type FieldMappingConfig,
   type FieldMappingFieldEntry,
 } from '../config/localApi'
+import { parseXlsxHeadersInWorker } from './xlsxFormatPrecheckWorkerClient'
 
 export type { FieldMappingConfig, FieldMappingFieldEntry } from '../config/localApi'
 
@@ -12,6 +13,7 @@ export type { FieldMappingConfig, FieldMappingFieldEntry } from '../config/local
  * - 表头字段映射对齐 `config/field_mapping.yaml` + `get_field_mapping_for_sheet` / `_infer_field_columns`：
  *   命中 `sheets` 某类型时**仅检查该块列出的字段**（与后端一致），故「发票基础信息」不会要求明细列如「税收分类编码」。
  * - 若本地 API 可用：额外调用 `/api/header-coverage`，提示 YAML 未收录的列名及建议英文 slug
+ * - 重解析在 Web Worker 中执行，避免主线程卡死弹出浏览器「页面无响应」
  */
 
 function fallbackEntry(aliases: readonly string[]): FieldMappingFieldEntry {
@@ -196,49 +198,90 @@ export type InvoiceFormatPrecheckResult = {
   yamlCoverageIssues: string[]
 }
 
+/** 单文件格式预审阶段（供 UI 展示「正在做什么」） */
+export type FormatPrecheckPhase =
+  | 'load_parser'
+  | 'read_file'
+  | 'parse_workbook'
+  | 'check_headers'
+  | 'yaml_coverage'
+
 /**
- * 对当前勾选目标所命中的工作表读取首行表头，检查标准字段映射与序号列（轻量：仅读前若干行）
+ * 超过此体积时跳过「整文件上传」的 YAML 覆盖检查：
+ * 上传 70MB+ 到本地 API 会再次读盘并长时间占用主线程/网络，易触发「页面无响应」。
+ * 结构/标准字段仍由 Worker 表头结果在浏览器侧完成。
+ */
+export const YAML_COVERAGE_SKIP_BYTES = 16 * 1024 * 1024
+
+/** 让出主线程一帧，确保 React 能先画出「检测中」等状态 */
+export function yieldToUi(): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, 0)
+  })
+}
+
+/** 从整队列问题列表中筛出某一文件相关的说明（按「文件名」前缀匹配） */
+export function issuesForFileName(fileName: string, issues: string[]): string[] {
+  const prefix = `${fileName}`
+  return issues.filter((x) => x === prefix || x.startsWith(`${prefix}：`) || x.startsWith(`${prefix} ·`))
+}
+
+/**
+ * 对当前勾选目标所命中的工作表读取首行表头，检查标准字段映射与序号列（轻量：仅读前若干行）。
+ * 重解析在 Web Worker 中执行，避免主线程卡死弹出「页面无响应」。
  */
 export async function runInvoiceXlsxFormatPrecheck(
   file: File,
   targetKeys: string[],
   fieldMappingConfig: FieldMappingConfig,
-  options?: { maxUploadMb?: number },
+  options?: {
+    maxUploadMb?: number
+    onPhase?: (phase: FormatPrecheckPhase) => void
+  },
 ): Promise<InvoiceFormatPrecheckResult> {
   const browserIssues: string[] = []
   const yamlCoverageIssues: string[] = []
+  const onPhase = options?.onPhase
   if (targetKeys.length === 0) return { browserIssues, yamlCoverageIssues }
 
-  let XLSX: typeof import('xlsx')
-  try {
-    XLSX = await import('xlsx')
-  } catch {
-    browserIssues.push(`${file.name}：无法加载表格解析组件（xlsx）`)
-    return { browserIssues, yamlCoverageIssues }
-  }
+  onPhase?.('load_parser')
+  await yieldToUi()
 
-  let wb: import('xlsx').WorkBook
+  let sheetNames: string[] = []
+  let headersBySheet: Record<string, unknown[]> = {}
+  let unreadableSheets: string[] = []
   try {
-    wb = XLSX.read(await file.arrayBuffer(), { type: 'array', sheetRows: 24 })
+    const parsed = await parseXlsxHeadersInWorker(file, targetKeys, {
+      onReadFile: () => onPhase?.('read_file'),
+      onParseWorkbook: () => onPhase?.('parse_workbook'),
+    })
+    if (!parsed.ok) {
+      browserIssues.push(`${file.name}：无法解析 .xlsx（${parsed.error}）`)
+      return { browserIssues, yamlCoverageIssues }
+    }
+    sheetNames = parsed.sheetNames
+    headersBySheet = parsed.headersBySheet
+    unreadableSheets = parsed.unreadableSheets
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     browserIssues.push(`${file.name}：无法解析 .xlsx（${msg}）`)
     return { browserIssues, yamlCoverageIssues }
   }
 
-  const sheetNames = wb.SheetNames
+  onPhase?.('check_headers')
+  await yieldToUi()
   const coreMsg = evaluateCoreInvoiceSheetRule(sheetNames)
   if (coreMsg) browserIssues.push(`${file.name}：${coreMsg}`)
 
   const toInspect = sheetsMatchingTargets(sheetNames, targetKeys)
   for (const sheet of toInspect) {
-    const ws = wb.Sheets[sheet]
-    if (!ws) {
-      browserIssues.push(`${file.name}：未读到工作表「${sheet}」`)
+    if (unreadableSheets.includes(sheet) || !(sheet in headersBySheet)) {
+      browserIssues.push(
+        `${file.name}：工作簿含表「${sheet}」但无法读取表头行（请确认文件未损坏且该表可在 Excel 中正常打开）`,
+      )
       continue
     }
-    const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }) as unknown[][]
-    const headerRow = rows[0] ?? []
+    const headerRow = headersBySheet[sheet] ?? []
 
     const sheetFieldMapping = buildColumnInferFieldMapForSheet(sheet, fieldMappingConfig)
 
@@ -257,6 +300,18 @@ export async function runInvoiceXlsxFormatPrecheck(
     if (parts.length > 0) browserIssues.push(`${file.name} · 「${sheet}」：${parts.join('；')}`)
   }
 
+  // 尽早丢弃表头映射，便于大文件连续检测时回收堆
+  headersBySheet = {}
+  sheetNames = []
+  unreadableSheets = []
+
+  // 大文件不再整文件上传做 YAML 覆盖：避免二次读盘堵主线程；结构校验已完成
+  if (file.size > YAML_COVERAGE_SKIP_BYTES) {
+    return { browserIssues, yamlCoverageIssues }
+  }
+
+  onPhase?.('yaml_coverage')
+  await yieldToUi()
   const cov = await postHeaderCoverage(file, targetKeys, undefined, options?.maxUploadMb)
   if (cov && !cov.ok && cov.error?.message) {
     yamlCoverageIssues.push(`${file.name}：表头覆盖检查（本地 API）失败：${cov.error.message}`)

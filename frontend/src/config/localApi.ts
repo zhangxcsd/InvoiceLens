@@ -1451,8 +1451,8 @@ export async function createImportSessionUpload(params: {
     onUploadProgress?.(i + 1, total)
   }
 
-  const resStart = await fetch(
-    apiUrl(`/api/import-sessions/${encodeURIComponent(importSessionId)}/start-import`),
+  const resStart = await apiFetch(
+    `/api/import-sessions/${encodeURIComponent(importSessionId)}/start-import`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1471,6 +1471,133 @@ export async function createImportSessionUpload(params: {
   return importSessionId
 }
 
+export type ScannedExcelFile = {
+  path: string
+  file_name: string
+  size_bytes: number
+  path_label: string
+}
+
+/** 本机 API：扫描目录下的 Excel（不上传） */
+export async function postImportScanDirectory(params: {
+  rootDir: string
+  recursive?: boolean
+  signal?: AbortSignal
+}): Promise<{
+  ok: boolean
+  root_dir?: string
+  count?: number
+  files?: ScannedExcelFile[]
+  excel_paths?: string[]
+  error?: { message?: string }
+}> {
+  const res = await apiFetch('/api/import/scan-directory', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      root_dir: params.rootDir,
+      recursive: params.recursive !== false,
+    }),
+    signal: params.signal,
+  })
+  return (await res.json().catch(() => ({ ok: false }))) as any
+}
+
+/** 本机 API：系统对话框选择文件夹 */
+export async function postImportPickFolder(signal?: AbortSignal): Promise<{
+  ok: boolean
+  path?: string
+  cancelled?: boolean
+  error?: { message?: string }
+}> {
+  const res = await apiFetch('/api/import/pick-folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+    signal,
+  })
+  return (await res.json().catch(() => ({ ok: false }))) as any
+}
+
+export type FormatPrecheckApiResult = {
+  ok: boolean
+  passed?: boolean
+  results?: Array<{
+    path: string
+    file_name: string
+    size_bytes: number
+    structure_issues?: string[]
+    yaml_issues?: string[]
+    file_blocking?: boolean
+  }>
+  structure_issues?: string[]
+  browser_issues?: string[]
+  yaml_issues?: string[]
+  error?: { message?: string }
+}
+
+/** 本机 API：按绝对路径格式预检（不上传文件副本） */
+export async function postFormatPrecheck(params: {
+  paths: string[]
+  targetSheetKeys: string[]
+  maxUploadMb?: number
+  signal?: AbortSignal
+}): Promise<FormatPrecheckApiResult> {
+  const res = await apiFetch('/api/format-precheck', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      paths: params.paths,
+      target_sheet_keys: params.targetSheetKeys,
+      client_max_upload_mb: params.maxUploadMb,
+    }),
+    signal: params.signal,
+  })
+  return (await res.json().catch(() => ({ ok: false }))) as any
+}
+
+/**
+ * 本机绝对路径直导：不上传副本，本地 API 直接读盘导入。
+ */
+export async function createImportSessionFromPaths(params: {
+  batchDate: string
+  failPolicy: 'stop' | 'skip'
+  forceReimport?: boolean
+  targetSheetKeys: string[]
+  excelPaths: string[]
+  pathLabels?: string[]
+  autoDwdAfterImport?: boolean
+  rebuildEnterpriseYearRelAfterDwd?: boolean
+  fieldMappingTemplateId?: string
+  signal?: AbortSignal
+}): Promise<string> {
+  const autoDwd = params.autoDwdAfterImport === true
+  const rebuildRel = params.rebuildEnterpriseYearRelAfterDwd === true && autoDwd
+  if (params.excelPaths.length === 0) throw new Error('no paths')
+  const res = await apiFetch('/api/import-sessions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      batch_id: params.batchDate,
+      fail_policy: params.failPolicy,
+      force_reimport: params.forceReimport === true,
+      target_sheet_keys: params.targetSheetKeys,
+      excel_paths: params.excelPaths,
+      path_labels: params.pathLabels,
+      auto_dwd_after_import: autoDwd,
+      rebuild_enterprise_year_rel: rebuildRel,
+      field_mapping_template_id: params.fieldMappingTemplateId,
+    }),
+    signal: params.signal,
+  })
+  const json = (await res.json().catch(() => ({}))) as any
+  if (!res.ok || !json?.ok) {
+    const msg = json?.error?.message || `import-sessions failed (${res.status})`
+    throw new Error(msg)
+  }
+  return String(json.import_session_id)
+}
+
 export async function fetchImportSessionEvents(
   importSessionId: string,
   afterEventId: number,
@@ -1482,19 +1609,31 @@ export async function fetchImportSessionEvents(
   finished: boolean
   error?: { message?: string }
 }> {
-  const url = `${apiUrl(`/api/import-sessions/${encodeURIComponent(importSessionId)}/events`)}?after_event_id=${afterEventId}`
-  const res = await fetch(url, { signal })
-  const json = (await res.json()) as any
+  const path = `/api/import-sessions/${encodeURIComponent(importSessionId)}/events?after_event_id=${afterEventId}`
+  const res = await apiFetch(path, { signal })
+  const json = (await res.json().catch(() => ({}))) as any
+  const ok = res.ok && Boolean(json?.ok)
+  if (!ok) {
+    return {
+      ok: false,
+      events: [],
+      next_after_event_id: afterEventId,
+      finished: false,
+      error:
+        json?.error ??
+        (res.ok ? { message: '事件流响应异常' } : { message: `事件流请求失败 (HTTP ${res.status})` }),
+    }
+  }
   return {
-    ok: Boolean(json?.ok),
+    ok: true,
     events: Array.isArray(json?.events) ? json.events : [],
     next_after_event_id: Number(json?.next_after_event_id ?? afterEventId),
     finished: Boolean(json?.finished),
-    error: json?.error,
+    error: undefined,
   }
 }
 
-/** ODS数据查看：批次列表（来自 DuckDB ods_load_log） */
+/** ODS数据管理：批次列表（来自 DuckDB ods_load_log） */
 export type OdsPreviewBatchMeta = {
   batch_id: string
   session_id: string
@@ -1576,6 +1715,245 @@ export async function fetchOdsPreviewBatches(
       batches: [],
       error: { message: e instanceof Error ? e.message : '网络错误' },
       ods_dir_hint: undefined,
+    }
+  }
+}
+
+/** ODS 库存总览：跨批次 KPI + 表类型分布 + 会话摘要 */
+export type OdsInventoryKpi = {
+  batch_count: number
+  session_count: number
+  sessions_with_parquet: number
+  table_type_count: number
+  /** Excel 解析读入行合计（ods_load_log.total_rows） */
+  total_rows: number
+  /** 实际写出 ODS 行合计（detail 内 rows_written_ods；跳过重复为 0） */
+  rows_written: number
+  parquet_path_count: number
+  file_count: number
+  disk_bytes: number
+  disk_parquet_count: number
+  disk_batch_dir_count: number
+  latest_load_time: string
+  scanned_sessions: number
+  scan_limit: number
+  truncated: boolean
+}
+
+export type OdsInventoryTableTypeRow = {
+  table_type: string
+  title: string
+  parquet_path_count: number
+  batch_count: number
+  session_count: number
+}
+
+/** 会话级明细（概览第三块默认展示） */
+export type OdsInventorySessionRow = {
+  batch_id: string
+  session_id: string
+  load_time: string
+  file_count: number
+  /** Excel 解析读入行 */
+  total_rows: number
+  /** 实际写出 ODS 行 */
+  rows_written: number
+  success_count: number
+  fail_count: number
+  warn_count: number
+  parquet_path_count: number
+  /** 该会话内按表类型拆分的路径数；筛选态用于展示「本表 / 会话」 */
+  paths_by_table_type: Record<string, number>
+  table_type_count: number
+  table_types: string[]
+}
+
+/** @deprecated 概览默认改用会话摘要；批次聚合仍由 API 返回，供兼容/对账 */
+export type OdsInventoryBatchRow = {
+  batch_id: string
+  session_count: number
+  sessions_with_parquet: number
+  file_count: number
+  /** Excel 解析读入行 */
+  total_rows: number
+  /** 实际写出 ODS 行 */
+  rows_written: number
+  success_count: number
+  fail_count: number
+  warn_count: number
+  parquet_path_count: number
+  table_type_count: number
+  table_types: string[]
+  latest_load_time: string
+  latest_session_id: string
+  disk_parquet_count: number
+  disk_bytes: number
+}
+
+export type OdsInventoryStorage = {
+  ods_dir: string
+  exists: boolean
+  batch_dir_count: number
+  parquet_file_count: number
+  total_bytes: number
+  total_bytes_label: string
+  manifest_file_count: number
+  truncated: boolean
+  error?: { message?: string; detail?: string } | null
+}
+
+export type OdsInventoryReconcile = {
+  ok: boolean
+  report_landed_missing_log: number
+  log_paths_missing_on_disk: number
+  disk_batch_dirs_not_in_log: number
+  samples?: {
+    report_landed_missing_log?: Array<{ batch_id?: string; session_id?: string }>
+    log_paths_missing_on_disk?: Array<{ batch_id?: string; session_id?: string; parquet_path_count?: number }>
+    disk_batch_dirs_not_in_log?: Array<{ batch_id?: string }>
+  }
+  error?: { message?: string; detail?: string } | null
+}
+
+export async function fetchOdsInventoryOverview(
+  signal?: AbortSignal,
+  limit = 500,
+): Promise<{
+  ok: boolean
+  kpi?: OdsInventoryKpi
+  table_types: OdsInventoryTableTypeRow[]
+  sessions: OdsInventorySessionRow[]
+  batches: OdsInventoryBatchRow[]
+  storage?: OdsInventoryStorage
+  reconcile?: OdsInventoryReconcile
+  ods_dir_hint?: string
+  error?: { message?: string; detail?: string }
+}> {
+  try {
+    const res = await apiFetch(`/api/ods-preview/overview?limit=${limit}`, { signal })
+    const json = (await res.json().catch(() => ({}))) as any
+    if (!res.ok || !json?.ok) {
+      return {
+        ok: false,
+        table_types: [],
+        sessions: [],
+        batches: [],
+        ods_dir_hint: json?.ods_dir_hint != null ? String(json.ods_dir_hint) : undefined,
+        error: json?.error ?? { message: `HTTP ${res.status}` },
+      }
+    }
+    const kpiRaw = json?.kpi && typeof json.kpi === 'object' ? json.kpi : {}
+    const kpi: OdsInventoryKpi = {
+      batch_count: Number(kpiRaw.batch_count ?? 0),
+      session_count: Number(kpiRaw.session_count ?? 0),
+      sessions_with_parquet: Number(kpiRaw.sessions_with_parquet ?? 0),
+      table_type_count: Number(kpiRaw.table_type_count ?? 0),
+      total_rows: Number(kpiRaw.total_rows ?? 0),
+      rows_written: Number(kpiRaw.rows_written ?? 0),
+      parquet_path_count: Number(kpiRaw.parquet_path_count ?? 0),
+      file_count: Number(kpiRaw.file_count ?? 0),
+      disk_bytes: Number(kpiRaw.disk_bytes ?? 0),
+      disk_parquet_count: Number(kpiRaw.disk_parquet_count ?? 0),
+      disk_batch_dir_count: Number(kpiRaw.disk_batch_dir_count ?? 0),
+      latest_load_time: String(kpiRaw.latest_load_time ?? ''),
+      scanned_sessions: Number(kpiRaw.scanned_sessions ?? 0),
+      scan_limit: Number(kpiRaw.scan_limit ?? limit),
+      truncated: Boolean(kpiRaw.truncated),
+    }
+    const table_types: OdsInventoryTableTypeRow[] = (Array.isArray(json.table_types) ? json.table_types : []).map(
+      (r: any) => ({
+        table_type: String(r?.table_type ?? ''),
+        title: String(r?.title ?? r?.table_type ?? ''),
+        parquet_path_count: Number(r?.parquet_path_count ?? 0),
+        batch_count: Number(r?.batch_count ?? 0),
+        session_count: Number(r?.session_count ?? 0),
+      }),
+    )
+    const sessions: OdsInventorySessionRow[] = (Array.isArray(json.sessions) ? json.sessions : []).map((r: any) => ({
+      batch_id: String(r?.batch_id ?? ''),
+      session_id: String(r?.session_id ?? ''),
+      load_time: String(r?.load_time ?? ''),
+      file_count: Number(r?.file_count ?? 0),
+      total_rows: Number(r?.total_rows ?? 0),
+      rows_written: Number(r?.rows_written ?? 0),
+      success_count: Number(r?.success_count ?? 0),
+      fail_count: Number(r?.fail_count ?? 0),
+      warn_count: Number(r?.warn_count ?? 0),
+      parquet_path_count: Number(r?.parquet_path_count ?? 0),
+      paths_by_table_type: (() => {
+        const raw = r?.paths_by_table_type
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+        const out: Record<string, number> = {}
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+          const key = String(k || '').trim()
+          if (!key) continue
+          out[key] = Number(v ?? 0)
+        }
+        return out
+      })(),
+      table_type_count: Number(r?.table_type_count ?? 0),
+      table_types: Array.isArray(r?.table_types) ? r.table_types.map((x: unknown) => String(x)) : [],
+    }))
+    const batches: OdsInventoryBatchRow[] = (Array.isArray(json.batches) ? json.batches : []).map((r: any) => ({
+      batch_id: String(r?.batch_id ?? ''),
+      session_count: Number(r?.session_count ?? 0),
+      sessions_with_parquet: Number(r?.sessions_with_parquet ?? 0),
+      file_count: Number(r?.file_count ?? 0),
+      total_rows: Number(r?.total_rows ?? 0),
+      rows_written: Number(r?.rows_written ?? 0),
+      success_count: Number(r?.success_count ?? 0),
+      fail_count: Number(r?.fail_count ?? 0),
+      warn_count: Number(r?.warn_count ?? 0),
+      parquet_path_count: Number(r?.parquet_path_count ?? 0),
+      table_type_count: Number(r?.table_type_count ?? 0),
+      table_types: Array.isArray(r?.table_types) ? r.table_types.map((x: unknown) => String(x)) : [],
+      latest_load_time: String(r?.latest_load_time ?? ''),
+      latest_session_id: String(r?.latest_session_id ?? ''),
+      disk_parquet_count: Number(r?.disk_parquet_count ?? 0),
+      disk_bytes: Number(r?.disk_bytes ?? 0),
+    }))
+    const stRaw = json?.storage && typeof json.storage === 'object' ? json.storage : null
+    const storage: OdsInventoryStorage | undefined = stRaw
+      ? {
+          ods_dir: String(stRaw.ods_dir ?? ''),
+          exists: Boolean(stRaw.exists),
+          batch_dir_count: Number(stRaw.batch_dir_count ?? 0),
+          parquet_file_count: Number(stRaw.parquet_file_count ?? 0),
+          total_bytes: Number(stRaw.total_bytes ?? 0),
+          total_bytes_label: String(stRaw.total_bytes_label ?? ''),
+          manifest_file_count: Number(stRaw.manifest_file_count ?? 0),
+          truncated: Boolean(stRaw.truncated),
+          error: stRaw.error ?? null,
+        }
+      : undefined
+    const rcRaw = json?.reconcile && typeof json.reconcile === 'object' ? json.reconcile : null
+    const reconcile: OdsInventoryReconcile | undefined = rcRaw
+      ? {
+          ok: Boolean(rcRaw.ok),
+          report_landed_missing_log: Number(rcRaw.report_landed_missing_log ?? 0),
+          log_paths_missing_on_disk: Number(rcRaw.log_paths_missing_on_disk ?? 0),
+          disk_batch_dirs_not_in_log: Number(rcRaw.disk_batch_dirs_not_in_log ?? 0),
+          samples: rcRaw.samples && typeof rcRaw.samples === 'object' ? rcRaw.samples : undefined,
+          error: rcRaw.error ?? null,
+        }
+      : undefined
+    return {
+      ok: true,
+      kpi,
+      table_types,
+      sessions,
+      batches,
+      storage,
+      reconcile,
+      ods_dir_hint: json?.ods_dir_hint != null ? String(json.ods_dir_hint) : undefined,
+    }
+  } catch (e) {
+    return {
+      ok: false,
+      table_types: [],
+      sessions: [],
+      batches: [],
+      error: { message: e instanceof Error ? e.message : '网络错误' },
     }
   }
 }
@@ -2231,6 +2609,13 @@ export async function deleteOdsPreviewImport(body: {
   ok: boolean
   removed_paths?: string[]
   skipped_paths?: string[]
+  import_report_mark?: {
+    ok?: boolean
+    marked_count?: number
+    skipped?: unknown[]
+    errors?: unknown[]
+    error?: { message?: string }
+  }
   error?: { message?: string; detail?: string }
 }> {
   try {
@@ -2254,6 +2639,10 @@ export async function deleteOdsPreviewImport(body: {
       skipped_paths: Array.isArray(json.skipped_paths)
         ? json.skipped_paths.map((x: unknown) => String(x))
         : [],
+      import_report_mark:
+        json.import_report_mark && typeof json.import_report_mark === 'object'
+          ? json.import_report_mark
+          : undefined,
     }
   } catch (e) {
     return {
@@ -4567,6 +4956,8 @@ export type Level1EnterpriseYearMemberRow = {
   enterprise_id: string
   enterprise_name: string
   is_member: boolean
+  /** 导出页注入：一级企业/集团本部（始终可勾选） */
+  is_group_hq?: boolean
   state_investor?: string
   state_investor_unified_credit_code?: string
   quality_status?: string
@@ -9407,23 +9798,45 @@ export async function postReportArchiveBatchDownload(fileNames: string[]): Promi
   }
 }
 
-export function getExportInvoicesUrl(params: {
-  statYear?: string
-  entityId?: string
+export type InvoiceExportPartySide = 'both' | 'buyer' | 'seller'
+export type InvoiceExportMemberMode = 'all' | 'selected'
+
+export type InvoiceExportParams = {
+  rosterYear?: string
+  groupId?: string
+  memberMode?: InvoiceExportMemberMode
+  entityIds?: string[]
+  partySide?: InvoiceExportPartySide
   dateFrom?: string
   dateTo?: string
   fpzt?: string
   sellerTaxNo?: string
-  format?: string
-}): string {
-  const q = new URLSearchParams()
-  if (params.statYear) q.set('stat_year', params.statYear)
-  if (params.entityId) q.set('entity_id', params.entityId)
+  /** 兼容旧调用：无花名册范围时作为发票统计年度过滤 */
+  statYear?: string
+  entityId?: string
+  invoiceStatYear?: string
+  format?: 'csv' | 'xlsx'
+}
+
+function appendExportInvoicesQuery(q: URLSearchParams, params: InvoiceExportParams): void {
+  if (params.rosterYear) q.set('roster_year', params.rosterYear)
+  if (params.groupId) q.set('group_id', params.groupId)
+  if (params.memberMode) q.set('member_mode', params.memberMode)
+  if (params.entityIds?.length) q.set('entity_ids', params.entityIds.join(','))
+  if (params.partySide) q.set('party_side', params.partySide)
   if (params.dateFrom) q.set('date_from', params.dateFrom)
   if (params.dateTo) q.set('date_to', params.dateTo)
   if (params.fpzt) q.set('fpzt', params.fpzt)
   if (params.sellerTaxNo) q.set('seller_tax_no', params.sellerTaxNo)
+  if (params.statYear) q.set('stat_year', params.statYear)
+  if (params.entityId) q.set('entity_id', params.entityId)
+  if (params.invoiceStatYear) q.set('invoice_stat_year', params.invoiceStatYear)
   q.set('format', params.format ?? 'csv')
+}
+
+export function getExportInvoicesUrl(params: InvoiceExportParams): string {
+  const q = new URLSearchParams()
+  appendExportInvoicesQuery(q, params)
   return apiUrl(`/api/export/invoices?${q.toString()}`)
 }
 
@@ -9432,8 +9845,11 @@ export async function fetchExportInvoicesMeta(signal?: AbortSignal): Promise<{
   aborted?: boolean
   stat_years?: string[]
   default_stat_year?: string
+  roster_years?: string[]
+  default_roster_year?: string
   invoice_status_options?: string[]
   total_headers?: number
+  rows_per_file?: number
   max_export_rows?: number
   error?: { message?: string }
 }> {
@@ -9446,9 +9862,12 @@ export async function fetchExportInvoicesMeta(signal?: AbortSignal): Promise<{
       ok: true,
       stat_years: json.stat_years ?? [],
       default_stat_year: json.default_stat_year,
+      roster_years: json.roster_years ?? json.stat_years ?? [],
+      default_roster_year: json.default_roster_year ?? json.default_stat_year,
       invoice_status_options: json.invoice_status_options ?? [],
       total_headers: Number(json.total_headers ?? 0),
-      max_export_rows: Number(json.max_export_rows ?? 50000),
+      rows_per_file: Number(json.rows_per_file ?? 1_000_000),
+      max_export_rows: json.max_export_rows != null ? Number(json.max_export_rows) : undefined,
     }
   } catch (e) {
     if (isFetchAbortError(e)) return { ok: false, aborted: true }
@@ -9457,31 +9876,22 @@ export async function fetchExportInvoicesMeta(signal?: AbortSignal): Promise<{
 }
 
 export async function fetchExportInvoicesCount(
-  params: {
-    statYear?: string
-    entityId?: string
-    dateFrom?: string
-    dateTo?: string
-    fpzt?: string
-    sellerTaxNo?: string
-  },
+  params: InvoiceExportParams,
   signal?: AbortSignal,
 ): Promise<{
   ok: boolean
   aborted?: boolean
   rowCount?: number
-  maxExportRows?: number
+  fileCount?: number
+  rowsPerFile?: number
+  resolvedEntityCount?: number | null
   capped?: boolean
   message?: string | null
   error?: { message?: string }
 }> {
   const q = new URLSearchParams()
-  if (params.statYear) q.set('stat_year', params.statYear)
-  if (params.entityId) q.set('entity_id', params.entityId)
-  if (params.dateFrom) q.set('date_from', params.dateFrom)
-  if (params.dateTo) q.set('date_to', params.dateTo)
-  if (params.fpzt) q.set('fpzt', params.fpzt)
-  if (params.sellerTaxNo) q.set('seller_tax_no', params.sellerTaxNo)
+  appendExportInvoicesQuery(q, params)
+  q.delete('format')
   try {
     const res = await apiFetch(`/api/export/invoices/count?${q.toString()}`, { signal })
     if (signal?.aborted) return { ok: false, aborted: true }
@@ -9490,7 +9900,9 @@ export async function fetchExportInvoicesCount(
     return {
       ok: true,
       rowCount: Number(json.row_count ?? 0),
-      maxExportRows: Number(json.max_export_rows ?? 50000),
+      fileCount: Number(json.file_count ?? 0),
+      rowsPerFile: Number(json.rows_per_file ?? 1_000_000),
+      resolvedEntityCount: json.resolved_entity_count == null ? null : Number(json.resolved_entity_count),
       capped: Boolean(json.capped),
       message: json.message ?? null,
     }
@@ -9500,26 +9912,26 @@ export async function fetchExportInvoicesCount(
   }
 }
 
-export async function postExportInvoices(body: {
-  statYear?: string
-  entityId?: string
-  dateFrom?: string
-  dateTo?: string
-  fpzt?: string
-  sellerTaxNo?: string
-  format?: 'csv' | 'xlsx'
-}): Promise<{ ok: boolean; blob?: Blob; fileName?: string; error?: { message?: string } }> {
+export async function postExportInvoices(
+  body: InvoiceExportParams,
+): Promise<{ ok: boolean; blob?: Blob; fileName?: string; error?: { message?: string } }> {
   try {
     const res = await apiFetch('/api/export/invoices', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        stat_year: body.statYear,
-        entity_id: body.entityId,
+        roster_year: body.rosterYear,
+        group_id: body.groupId,
+        member_mode: body.memberMode,
+        entity_ids: body.entityIds,
+        party_side: body.partySide,
         date_from: body.dateFrom,
         date_to: body.dateTo,
         fpzt: body.fpzt,
         seller_tax_no: body.sellerTaxNo,
+        stat_year: body.statYear,
+        entity_id: body.entityId,
+        invoice_stat_year: body.invoiceStatYear,
         format: body.format ?? 'csv',
       }),
     })
@@ -10084,10 +10496,12 @@ export async function postDemoSeedAnalysisData(body?: {
 
 export async function postDemoPurgeAnalysisData(body?: {
   refreshAggregates?: boolean
+  resetImportReportsAll?: boolean
 }): Promise<{
   ok: boolean
   deleted?: Record<string, number>
   preserved?: string[]
+  import_reports?: Record<string, unknown>
   warning?: string
   error?: { message?: string }
 }> {
@@ -10095,6 +10509,9 @@ export async function postDemoPurgeAnalysisData(body?: {
     const payload: Record<string, unknown> = {}
     if (body && typeof body.refreshAggregates === 'boolean') {
       payload.refresh_aggregates = body.refreshAggregates
+    }
+    if (body && typeof body.resetImportReportsAll === 'boolean') {
+      payload.reset_import_reports_all = body.resetImportReportsAll
     }
     const res = await apiFetch('/api/demo/purge-analysis-data', {
       method: 'POST',
@@ -10112,9 +10529,154 @@ export async function postDemoPurgeAnalysisData(body?: {
       ok: true,
       deleted: json.deleted,
       preserved: Array.isArray(json.preserved) ? json.preserved.map(String) : undefined,
+      import_reports: json.import_reports,
       warning: json.warning,
     }
   } catch (e) {
+    return { ok: false, error: { message: e instanceof Error ? e.message : '网络错误' } }
+  }
+}
+
+export type ImportReportListItem = {
+  import_batch_id: string
+  import_session_id: string
+  written_at: string
+  success_files: number
+  failed_files: number
+  skipped_files: number
+  source_file_count: number
+  source_file_names: string[]
+  source_total_bytes: number
+  fail_policy?: string | null
+  force_reimport?: boolean
+  reject_sample_count: number
+  has_post_dwd?: boolean
+  /** landed | deleted；旧报告缺省视为 landed */
+  ods_lifecycle_status?: string
+  ods_deleted_at?: string | null
+  ods_delete_scope?: string | null
+  json_path?: string
+  md_path?: string | null
+  relative_json?: string
+}
+
+export async function fetchImportReportList(params?: {
+  limit?: number
+  signal?: AbortSignal
+}): Promise<{
+  ok: boolean
+  reports_dir?: string
+  items?: ImportReportListItem[]
+  total?: number
+  limit?: number
+  truncated?: boolean
+  errors?: Array<{ path?: string; message?: string }>
+  error?: { message?: string }
+}> {
+  try {
+    const q = new URLSearchParams()
+    q.set('list', '1')
+    if (params?.limit != null) q.set('limit', String(params.limit))
+    // 独立 list 路径，避免页面残留的 batch_id/session_id 或旧服务端误判成详情请求
+    const res = await apiFetch(`/api/import-reports/list?${q.toString()}`, {
+      method: 'GET',
+      signal: params?.signal,
+    })
+    const json = (await res.json().catch(() => ({}))) as any
+    if (!json?.ok) {
+      const msg = String(json?.error?.message || '')
+      // 兼容尚未热加载到 /list 的本机 API：回退到 ?list=1
+      if (res.status === 404 || /not found|未知|未找到|404/i.test(msg)) {
+        const fallback = await apiFetch(`/api/import-reports?${q.toString()}`, {
+          method: 'GET',
+          signal: params?.signal,
+        })
+        const fb = (await fallback.json().catch(() => ({}))) as any
+        if (!fb?.ok) {
+          const fbMsg = String(fb?.error?.message || '')
+          if (/缺少 batch_id|缺少 session_id/i.test(fbMsg)) {
+            return {
+              ok: false,
+              error: {
+                message:
+                  '本机 API 尚未加载「历史导入」列表接口，请重启 Local API（sheet_mapping_server）后刷新页面',
+              },
+            }
+          }
+          return {
+            ok: false,
+            error: fb?.error ?? { message: '列出导入报告失败（请重启本机 API 后重试）' },
+          }
+        }
+        return {
+          ok: true,
+          reports_dir: typeof fb.reports_dir === 'string' ? fb.reports_dir : undefined,
+          items: Array.isArray(fb.items) ? (fb.items as ImportReportListItem[]) : [],
+          total: Number(fb.total ?? 0),
+          limit: Number(fb.limit ?? params?.limit ?? 100),
+          truncated: Boolean(fb.truncated),
+          errors: Array.isArray(fb.errors) ? fb.errors : undefined,
+        }
+      }
+      return {
+        ok: false,
+        error: json?.error ?? { message: '列出导入报告失败' },
+      }
+    }
+    return {
+      ok: true,
+      reports_dir: typeof json.reports_dir === 'string' ? json.reports_dir : undefined,
+      items: Array.isArray(json.items) ? (json.items as ImportReportListItem[]) : [],
+      total: Number(json.total ?? 0),
+      limit: Number(json.limit ?? params?.limit ?? 100),
+      truncated: Boolean(json.truncated),
+      errors: Array.isArray(json.errors) ? json.errors : undefined,
+    }
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') {
+      return { ok: false, error: { message: '已取消' } }
+    }
+    return { ok: false, error: { message: e instanceof Error ? e.message : '网络错误' } }
+  }
+}
+
+export async function fetchImportReport(params: {
+  batchId: string
+  sessionId: string
+  signal?: AbortSignal
+}): Promise<{
+  ok: boolean
+  report?: Record<string, unknown>
+  json_path?: string
+  md_path?: string | null
+  error?: { message?: string }
+}> {
+  try {
+    const q = new URLSearchParams({
+      batch_id: params.batchId,
+      session_id: params.sessionId,
+    })
+    const res = await apiFetch(`/api/import-reports?${q.toString()}`, {
+      method: 'GET',
+      signal: params.signal,
+    })
+    const json = (await res.json().catch(() => ({}))) as any
+    if (!json?.ok) {
+      return {
+        ok: false,
+        error: json?.error ?? { message: '读取导入报告失败' },
+      }
+    }
+    return {
+      ok: true,
+      report: json.report,
+      json_path: json.json_path,
+      md_path: json.md_path ?? null,
+    }
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') {
+      return { ok: false, error: { message: '已取消' } }
+    }
     return { ok: false, error: { message: e instanceof Error ? e.message : '网络错误' } }
   }
 }

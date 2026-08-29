@@ -1,15 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Card } from './components/Card'
-import { UploadZone, type PickedExcel } from './components/UploadZone'
+import { PathFolderSource } from './components/PathFolderSource'
+import {
+  isPathDirectQueue,
+  queueExcelName,
+  queueExcelSize,
+  UploadZone,
+  type PickedExcel,
+} from './components/UploadZone'
 import { zhCN as t } from './copy/zh-CN'
+import { deriveImportLiveSummary } from './import/deriveImportLiveSummary'
+import { ImportProgressStatusBar } from './import/ImportProgressStatusBar'
+import { useImportSessionPoller } from './import/useImportSessionPoller'
 import type { NavKey, User } from './types'
+import { sidebarBranchContains, type SidebarBranchId } from './utils/sidebarNavActive'
 import { sheetMappingOptionsFallback } from './config/sheetMappingOptions'
 import {
+  createImportSessionFromPaths,
   createImportSessionUpload,
   fetchFieldMapping,
   fetchFieldMappingTemplates,
   fetchImportLimits,
-  fetchImportSessionEvents,
+  fetchImportReport,
   fetchSheetMappingOptions,
   fetchAuditPendingCount,
   fetchAuditRelatedNavCount,
@@ -21,17 +33,24 @@ import {
   postAuthLogout,
   setAuthExpiredHandler,
   setSessionToken,
-  type ApiImportEvent,
 } from './config/localApi'
 import { runSimulatedImport } from './import/simulator'
-import { FALLBACK_FIELD_MAPPING_CONFIG, type FieldMappingConfig } from './import/formatPrecheckInvoice'
-import { validateImportQueueFormat } from './import/validateImportQueueFormat'
+import {
+  FALLBACK_FIELD_MAPPING_CONFIG,
+  issuesForFileName,
+  type FieldMappingConfig,
+} from './import/formatPrecheckInvoice'
+import { validateImportQueueFormat, type FormatQueuePhase } from './import/validateImportQueueFormat'
 import { FormatCheckIssueBlocks } from './import/FormatCheckIssueBlocks'
 import { filterOutOfficeLockFiles, queueRowKey } from './import/importQueueUtils'
+import { FormatCheckQueueSizeSummary } from './import/FormatCheckQueueSizeSummary'
+import { summarizeQueueFolderSources } from './import/queueFolderSummary'
 import type { ImportWizardHandoff } from './import/wizardHandoff'
 import { SheetCoveragePanel } from './import/SheetCoveragePanel'
 import { DataPreviewPage } from './import/DataPreviewPage'
+import { OdsOverviewPage } from './import/OdsOverviewPage'
 import { ImportHistoryPage } from './import/ImportHistoryPage'
+import { ImportLedgerPage } from './import/ImportLedgerPage'
 import { DwdPreviewPage } from './dwd/DwdPreviewPage'
 import { OdsToDwdCenterPage } from './dwd/OdsToDwdCenterPage'
 import { DwdToDimCenterPage } from './dwd/DwdToDimCenterPage'
@@ -132,6 +151,90 @@ function formatCheckProgressHint(done: number, total: number) {
   return t.importUpload.formatCheckingWithProgress
     .replace(/\{done\}/g, String(done))
     .replace(/\{total\}/g, String(total))
+}
+
+function formatCheckPhaseLabel(phase: FormatQueuePhase): string {
+  switch (phase) {
+    case 'file_start':
+      return t.importUpload.formatPhaseFileStart
+    case 'peek_header':
+      return t.importUpload.formatPhasePeekHeader
+    case 'load_parser':
+      return t.importUpload.formatPhaseLoadParser
+    case 'read_file':
+      return t.importUpload.formatPhaseReadFile
+    case 'parse_workbook':
+      return t.importUpload.formatPhaseParseWorkbook
+    case 'check_headers':
+      return t.importUpload.formatPhaseCheckHeaders
+    case 'yaml_coverage':
+      return t.importUpload.formatPhaseYamlCoverage
+    case 'local_api':
+      return t.importUpload.formatPhaseLocalApi
+    default:
+      return t.importUpload.formatChecking
+  }
+}
+
+function buildFormatCheckingHint(opts: {
+  cur: number
+  total: number
+  name: string
+  phase: FormatQueuePhase
+  fileSize?: number
+}): string {
+  const base = t.importUpload.formatCheckingFile
+    .replace(/\{cur\}/g, String(opts.cur))
+    .replace(/\{total\}/g, String(opts.total))
+    .replace(/\{name\}/g, opts.name)
+    .replace(/\{phase\}/g, formatCheckPhaseLabel(opts.phase))
+  const mb = opts.fileSize != null ? opts.fileSize / (1024 * 1024) : 0
+  if (mb >= 20) {
+    return `${base} ${t.importUpload.formatCheckingLargeHint.replace(/\{mb\}/g, mb.toFixed(0))}`
+  }
+  return base
+}
+
+function queueFormatStatusText(opts: {
+  formatCheckStatus: 'idle' | 'checking' | 'passed' | 'failed'
+  checking: boolean
+  waiting: boolean
+  doneInRun: boolean
+}): string {
+  if (opts.formatCheckStatus === 'checking') {
+    if (opts.checking) return t.importUpload.queueChecking
+    if (opts.doneInRun) return t.importUpload.queueCheckDone
+    if (opts.waiting) return t.importUpload.queueWaitingCheck
+  }
+  if (opts.formatCheckStatus === 'passed') return t.importUpload.queueCheckPassed
+  if (opts.formatCheckStatus === 'failed') return t.importUpload.queueCheckFailed
+  return t.importUpload.pendingImport
+}
+
+/** 去掉「文件名：/文件名 ·」前缀，便于在队列行下直接展示原因 */
+function stripFileNamePrefixFromIssue(fileName: string, issue: string): string {
+  const prefixes = [`${fileName}：`, `${fileName} · `, `${fileName} ·`]
+  for (const p of prefixes) {
+    if (issue.startsWith(p)) return issue.slice(p.length).trim()
+  }
+  if (issue === fileName) return issue
+  return issue
+}
+
+function queueFileFailReasons(
+  fileName: string,
+  browserIssues: string[],
+  yamlIssues: string[],
+): { lines: string[]; extraCount: number } {
+  const all = [
+    ...issuesForFileName(fileName, browserIssues),
+    ...issuesForFileName(fileName, yamlIssues),
+  ].map((x) => stripFileNamePrefixFromIssue(fileName, x))
+  const maxShow = 2
+  return {
+    lines: all.slice(0, maxShow),
+    extraCount: Math.max(0, all.length - maxShow),
+  }
 }
 
 /** 格式检测通过后的「可勾选 Sheet」上限（去重、排序，便于 Set 比对） */
@@ -318,6 +421,8 @@ function Sidebar(props: {
   onNav: (key: NavKey) => void
   user: User
   onLogout: () => void
+  importLiveRunning?: boolean
+  onOpenImportProgress?: () => void
 }) {
   const [collapsed, setCollapsed] = useState(false)
   const [pendingFlagCount, setPendingFlagCount] = useState<number | null>(null)
@@ -570,22 +675,41 @@ function Sidebar(props: {
     )
   }
 
-  const navParent = (k: string, label: string, icon: React.ReactNode, badge?: React.ReactNode) => {
+  const parentInBranch = (branch: SidebarBranchId) => sidebarBranchContains(branch, props.nav)
+
+  const navParent = (
+    k: SidebarBranchId,
+    label: string,
+    icon: React.ReactNode,
+    opts?: { badge?: React.ReactNode; inBranch?: boolean },
+  ) => {
     const open = !!openParents[k]
+    const inBranch = opts?.inBranch ?? parentInBranch(k)
+    const badge = opts?.badge
     return (
       <div
         className={[
-          'flex items-center gap-2 px-3 py-[7px] text-il-sidebar-parent text-text-2',
+          'flex items-center gap-2 px-3 py-[7px] text-il-sidebar-parent',
           'cursor-pointer select-none overflow-hidden whitespace-nowrap',
-          'border-l-2 border-l-transparent transition-[background,color] duration-100',
-          open ? 'bg-[#e3edf9]/80 font-semibold text-text' : 'font-medium',
-          'hover:bg-[#eef4fc] hover:text-text',
+          'border-l-2 transition-[background,color,border-color] duration-100',
+          inBranch
+            ? 'border-l-accent/70 bg-[#EBF4FF]/70 font-semibold text-accent'
+            : open
+              ? 'border-l-transparent bg-[#e3edf9]/80 font-semibold text-text'
+              : 'border-l-transparent font-medium text-text-2',
+          inBranch ? 'hover:bg-[#EBF4FF] hover:text-accent' : 'hover:bg-[#eef4fc] hover:text-text',
           collapsed ? 'justify-center px-0' : '',
         ].join(' ')}
         onClick={() => toggleParent(k)}
         title={collapsed ? label : undefined}
+        aria-current={inBranch ? 'true' : undefined}
       >
-        <span className={['h-[15px] w-[15px] flex-shrink-0', open ? 'opacity-100' : 'opacity-60'].join(' ')}>
+        <span
+          className={[
+            'h-[15px] w-[15px] flex-shrink-0',
+            inBranch || open ? 'opacity-100' : 'opacity-60',
+          ].join(' ')}
+        >
           {icon}
         </span>
         <span className={['flex-1 overflow-hidden text-ellipsis', collapsed ? 'opacity-0 w-0 flex-none' : ''].join(' ')}>
@@ -594,35 +718,13 @@ function Sidebar(props: {
         {badge && !collapsed ? badge : null}
         {!collapsed ? (
           <IconChevronRight
-            className={['h-[12px] w-[12px] flex-shrink-0 opacity-45 transition-transform duration-200', open ? 'rotate-90' : ''].join(' ')}
+            className={[
+              'h-[12px] w-[12px] flex-shrink-0 transition-transform duration-200',
+              open ? 'rotate-90' : '',
+              inBranch ? 'opacity-70' : 'opacity-45',
+            ].join(' ')}
           />
         ) : null}
-      </div>
-    )
-  }
-
-  const navStandalone = (key: NavKey, label: string, icon: React.ReactNode) => {
-    if (!canAccessNav(props.user.role, key)) return null
-    const active = props.nav === key
-    return (
-      <div
-        className={[
-          'flex items-center gap-2 px-3 py-[7px] text-il-sidebar-parent',
-          'cursor-pointer select-none overflow-hidden whitespace-nowrap',
-          'border-l-2 transition-[background,color,border-color] duration-100',
-          active ? 'border-l-accent bg-[#f0f7ff] font-medium text-text' : 'border-l-transparent font-normal text-text-2',
-          'hover:bg-[#f5f7ff] hover:text-text',
-          collapsed ? 'justify-center px-0' : '',
-        ].join(' ')}
-        onClick={() => props.onNav(key)}
-        title={collapsed ? label : undefined}
-      >
-        <span className={['h-[15px] w-[15px] flex-shrink-0', active ? 'opacity-100' : 'opacity-60'].join(' ')}>
-          {icon}
-        </span>
-        <span className={['flex-1 overflow-hidden text-ellipsis', collapsed ? 'opacity-0 w-0 flex-none' : ''].join(' ')}>
-          {label}
-        </span>
       </div>
     )
   }
@@ -674,6 +776,8 @@ function Sidebar(props: {
       onClick?: () => void
       /** 叶子项选中态（与 navGrand 高亮一致；不与 openable 同用） */
       active?: boolean
+      /** 可展开分组：子孙叶子为当前页时的轻量「当前分支」态 */
+      inBranch?: boolean
     },
   ) => {
     const openable = !!opts?.openable
@@ -681,7 +785,8 @@ function Sidebar(props: {
     const soon = !!opts?.soon
     const onClick = opts?.onClick
     const active = !!opts?.active && !openable && !soon
-    const leafWeight = openable ? 'font-medium' : active ? 'font-medium' : 'font-normal'
+    const inBranch = !!opts?.inBranch && openable && !soon && !active
+    const leafWeight = openable || active ? 'font-medium' : 'font-normal'
     return (
       <div
         className={[
@@ -689,8 +794,12 @@ function Sidebar(props: {
           leafWeight,
           'cursor-pointer overflow-hidden whitespace-nowrap',
           'border-l-2 transition-[background,color,border-color] duration-100',
-          active ? 'border-l-accent bg-[#EBF4FF] text-accent' : 'border-l-transparent text-text-2',
-          active ? '' : 'hover:bg-[#f5f7ff] hover:text-text',
+          active
+            ? 'border-l-accent bg-[#EBF4FF] text-accent'
+            : inBranch
+              ? 'border-l-accent/55 text-accent'
+              : 'border-l-transparent text-text-2',
+          active || inBranch ? '' : 'hover:bg-[#f5f7ff] hover:text-text',
           soon ? 'opacity-45 cursor-default hover:bg-transparent hover:text-text-2' : '',
         ].join(' ')}
         onClick={() => {
@@ -699,12 +808,26 @@ function Sidebar(props: {
           else onClick?.()
         }}
         title={collapsed ? label : undefined}
+        aria-current={active ? 'page' : inBranch ? 'true' : undefined}
       >
         <span className="absolute left-5 top-1/2 h-px w-[7px] -translate-y-1/2 bg-border-light" />
-        <span className={['h-[11px] w-[11px] flex-shrink-0', active ? 'opacity-100' : 'opacity-65'].join(' ')}>{icon}</span>
+        <span
+          className={[
+            'h-[11px] w-[11px] flex-shrink-0',
+            active || inBranch ? 'opacity-100' : 'opacity-65',
+          ].join(' ')}
+        >
+          {icon}
+        </span>
         <span className="flex-1 overflow-hidden text-ellipsis">{label}</span>
         {openable ? (
-          <IconChevronRight className={['h-[10px] w-[10px] flex-shrink-0 opacity-40 transition-transform duration-200', open ? 'rotate-90' : ''].join(' ')} />
+          <IconChevronRight
+            className={[
+              'h-[10px] w-[10px] flex-shrink-0 transition-transform duration-200',
+              open ? 'rotate-90' : '',
+              inBranch ? 'opacity-65' : 'opacity-40',
+            ].join(' ')}
+          />
         ) : null}
         {soon ? (
           <span className="ml-1 rounded border border-border-light px-1 text-il-soon text-text-3">
@@ -726,6 +849,7 @@ function Sidebar(props: {
       soon?: boolean
       onClick?: () => void
       active?: boolean
+      inBranch?: boolean
     },
   ) => {
     const openable = !!opts?.openable
@@ -733,15 +857,20 @@ function Sidebar(props: {
     const soon = !!opts?.soon
     const onClick = opts?.onClick
     const active = !!opts?.active && !openable && !soon
-    const leafWeight = openable ? 'font-medium' : active ? 'font-medium' : 'font-normal'
+    const inBranch = !!opts?.inBranch && openable && !soon && !active
+    const leafWeight = openable || active ? 'font-medium' : 'font-normal'
     return (
       <div
         className={[
           'relative flex cursor-pointer items-center gap-1.5 px-3 py-[6px] pl-[52px] text-il-sidebar-child',
           leafWeight,
           'overflow-hidden whitespace-nowrap border-l-2 transition-[background,color,border-color] duration-100',
-          active ? 'border-l-accent bg-[#EBF4FF] text-accent' : 'border-l-transparent text-text-2',
-          active ? '' : 'hover:bg-[#f5f7ff] hover:text-text',
+          active
+            ? 'border-l-accent bg-[#EBF4FF] text-accent'
+            : inBranch
+              ? 'border-l-accent/55 text-accent'
+              : 'border-l-transparent text-text-2',
+          active || inBranch ? '' : 'hover:bg-[#f5f7ff] hover:text-text',
           soon ? 'cursor-default opacity-45 hover:bg-transparent hover:text-text-2' : '',
         ].join(' ')}
         onClick={() => {
@@ -750,15 +879,27 @@ function Sidebar(props: {
           else onClick?.()
         }}
         title={collapsed ? label : undefined}
+        aria-current={active ? 'page' : inBranch ? 'true' : undefined}
       >
         <span className="absolute bottom-0 left-[36px] top-0 w-px bg-border-light" />
         <span className="absolute left-[36px] top-1/2 h-px w-[10px] -translate-y-1/2 bg-border-light" />
-        <span className={['absolute left-[46px] flex h-[11px] w-[11px] items-center justify-center', active ? 'opacity-100' : 'opacity-65'].join(' ')}>
+        <span
+          className={[
+            'absolute left-[46px] flex h-[11px] w-[11px] items-center justify-center',
+            active || inBranch ? 'opacity-100' : 'opacity-65',
+          ].join(' ')}
+        >
           {icon}
         </span>
         <span className="flex-1 overflow-hidden text-ellipsis pl-[14px]">{label}</span>
         {openable ? (
-          <IconChevronRight className={['h-[10px] w-[10px] flex-shrink-0 opacity-40 transition-transform duration-200', open ? 'rotate-90' : ''].join(' ')} />
+          <IconChevronRight
+            className={[
+              'h-[10px] w-[10px] flex-shrink-0 transition-transform duration-200',
+              open ? 'rotate-90' : '',
+              inBranch ? 'opacity-65' : 'opacity-40',
+            ].join(' ')}
+          />
         ) : null}
         {soon ? (
           <span className="ml-1 rounded border border-border-light px-1 text-il-soon text-text-3">
@@ -816,16 +957,19 @@ function Sidebar(props: {
     return (
       <div
         className={[
-          'relative flex cursor-pointer items-center px-3 py-[5px] text-il-sidebar-grand text-text-3',
+          'relative flex cursor-pointer items-center px-3 py-[5px] text-il-sidebar-grand',
           padLeft,
-          'border-l-2 border-l-transparent transition-[background,color] duration-100 overflow-hidden whitespace-nowrap',
-          active ? 'bg-[#EBF4FF] text-accent border-l-accent font-medium' : 'hover:bg-[#f5f7ff] hover:text-text-2',
+          'border-l-2 transition-[background,color,border-color] duration-100 overflow-hidden whitespace-nowrap',
+          active
+            ? 'border-l-accent bg-[#EBF4FF] font-medium text-accent'
+            : 'border-l-transparent text-text-3 hover:bg-[#f5f7ff] hover:text-text-2',
           soon ? 'opacity-45 cursor-default hover:bg-transparent hover:text-text-3' : '',
         ].join(' ')}
         onClick={() => {
           if (soon) return
           props.onNav(key)
         }}
+        aria-current={active ? 'page' : undefined}
       >
         <span className={['absolute bottom-0 top-0 w-px bg-border-light', trunkLeft].join(' ')} />
         <span className={['absolute top-1/2 h-px w-[10px] -translate-y-1/2 bg-border-light', trunkLeft].join(' ')} />
@@ -877,6 +1021,17 @@ function Sidebar(props: {
         </div>
       </div>
       <div className={['flex-1 overflow-y-auto overflow-x-hidden py-1', collapsed ? 'overflow-hidden' : ''].join(' ')}>
+        {!collapsed && props.importLiveRunning ? (
+          <button
+            type="button"
+            className="mx-2 mb-2 w-[calc(100%-16px)] rounded-[7px] border border-accent/35 bg-[#f0f7ff] px-2.5 py-2 text-left text-[11px] leading-snug text-accent-mid hover:border-accent"
+            onClick={() => props.onOpenImportProgress?.()}
+          >
+            <span className="mr-1.5 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-accent align-middle" />
+            {t.importUpload.importSidebarBanner}
+            <span className="ml-1 text-text-3">· {t.importUpload.importSidebarBannerAction}</span>
+          </button>
+        ) : null}
         <div className={['px-[14px] py-[6px] text-il-pill font-semibold tracking-[.07em] text-text-3', collapsed ? 'opacity-0' : ''].join(' ')}>
           {t.sidebar.sectionPrep}
         </div>
@@ -889,7 +1044,7 @@ function Sidebar(props: {
               'mapping',
               t.sidebar.fieldMapping,
               <IconMiniMap className="h-[11px] w-[11px]" />,
-              { openable: true, open: !!openChildren.mapping },
+              { openable: true, open: !!openChildren.mapping, inBranch: parentInBranch('mapping') },
             )}
             <div className={openChildren.mapping ? 'block' : 'hidden'}>
               {navGrand('import_mapping_config', t.sidebar.mappingConfig, {
@@ -903,33 +1058,40 @@ function Sidebar(props: {
               'wizard',
               t.sidebar.importWizard,
               <IconMiniSteps className="h-[11px] w-[11px]" />,
-              { openable: true, open: !!openChildren.wizard },
+              { openable: true, open: !!openChildren.wizard, inBranch: parentInBranch('wizard') },
             )}
             <div className={openChildren.wizard ? 'block' : 'hidden'}>
               {navGrand('import_wizard_format_check', t.sidebar.formatCheck, {
                 active: props.nav === 'import_wizard_format_check',
               })}
               {navGrand('import_wizard_upload', t.sidebar.fileUpload, { active: props.nav === 'import_wizard_upload' })}
+              {navGrand('import_wizard_history', t.sidebar.importHistoryLedger, {
+                active: props.nav === 'import_wizard_history',
+              })}
+              {navGrand('import_wizard_ods_overview', t.sidebar.odsOverview, {
+                active: props.nav === 'import_wizard_ods_overview',
+              })}
               {navGrand('import_wizard_preview', t.sidebar.dataPreview, { active: props.nav === 'import_wizard_preview' })}
             </div>
             {navChildNav('import_invoice_export', 'export', t.sidebar.invoiceExport, <IconReportDoc className="h-[11px] w-[11px]" />)}
           </>,
         )}
 
-        {navParent(
-          'dim',
-          t.sidebar.dimMgmt,
-          <IconGrid className="h-[15px] w-[15px]" />,
-          !collapsed ? (
+        {navParent('dim', t.sidebar.dimMgmt, <IconGrid className="h-[15px] w-[15px]" />, {
+          badge: !collapsed ? (
             <span className="rounded-full bg-accent px-1.5 py-[1px] text-il-soon font-semibold text-white">
               {t.sidebar.badgeNew}
             </span>
           ) : null,
-        )}
+        })}
         {navParentPanel(
           'dim',
           <>
-            {navChild('org', t.sidebar.dimOrg, <IconMiniMap className="h-[11px] w-[11px]" />, { openable: true, open: !!openChildren.org })}
+            {navChild('org', t.sidebar.dimOrg, <IconMiniMap className="h-[11px] w-[11px]" />, {
+              openable: true,
+              open: !!openChildren.org,
+              inBranch: parentInBranch('org'),
+            })}
             <div className={openChildren.org ? 'block' : 'hidden'}>
               {navChildDeepNav(
                 'dim_org_sys',
@@ -941,24 +1103,25 @@ function Sidebar(props: {
               {navChildDeep('audited', t.sidebar.dimAuditedEnterprise, <IconNetwork className="h-[11px] w-[11px]" />, {
                 openable: true,
                 open: !!openChildren.audited,
+                inBranch: parentInBranch('audited'),
               })}
               <div className={openChildren.audited ? 'block' : 'hidden'}>
-                {navGroupLabel(t.sidebar.dimAuditedGroupRegistry, { first: true })}
-                {navGrand('dim_audited_registry', t.sidebar.dimAuditedLedger, {
-                  active: props.nav === 'dim_audited_registry',
-                  tier: 'great',
-                })}
-                {navGrand('dim_audited_contribution', t.sidebar.dimAuditedContribution, {
-                  active: props.nav === 'dim_audited_contribution',
-                  tier: 'great',
-                })}
-                {navGroupLabel(t.sidebar.dimAuditedGroupYearScope)}
+                {navGroupLabel(t.sidebar.dimAuditedGroupYearScope, { first: true })}
                 {navGrand('dim_level1_enterprise_year', t.sidebar.dimLevel1EnterpriseYear, {
                   active: props.nav === 'dim_level1_enterprise_year',
                   tier: 'great',
                 })}
                 {navGrand('dim_enterprise_year_roster', t.sidebar.dimEnterpriseYearRoster, {
                   active: props.nav === 'dim_enterprise_year_roster',
+                  tier: 'great',
+                })}
+                {navGroupLabel(t.sidebar.dimAuditedGroupRegistry)}
+                {navGrand('dim_audited_registry', t.sidebar.dimAuditedLedger, {
+                  active: props.nav === 'dim_audited_registry',
+                  tier: 'great',
+                })}
+                {navGrand('dim_audited_contribution', t.sidebar.dimAuditedContribution, {
+                  active: props.nav === 'dim_audited_contribution',
                   tier: 'great',
                 })}
                 {navGroupLabel(t.sidebar.dimAuditedGroupHierView)}
@@ -995,7 +1158,11 @@ function Sidebar(props: {
                 { active: props.nav === 'dim_enterprise_library' },
               )}
             </div>
-            {navChild('tax', t.sidebar.dimTaxCode, <IconPlusSquare className="h-[11px] w-[11px]" />, { openable: true, open: !!openChildren.tax })}
+            {navChild('tax', t.sidebar.dimTaxCode, <IconPlusSquare className="h-[11px] w-[11px]" />, {
+              openable: true,
+              open: !!openChildren.tax,
+              inBranch: parentInBranch('tax'),
+            })}
             <div className={openChildren.tax ? 'block' : 'hidden'}>
               {navGrand('dim_tax_lib', t.sidebar.dimTaxLib, {
                 active: props.nav === 'dim_tax_lib',
@@ -1013,6 +1180,7 @@ function Sidebar(props: {
             {navChild('dict', t.sidebar.dimDict, <IconPlusSquare className="h-[11px] w-[11px]" />, {
               openable: true,
               open: !!openChildren.dict,
+              inBranch: parentInBranch('dict'),
             })}
             <div className={openChildren.dict ? 'block' : 'hidden'}>
               {navGrand('dim_dict', t.sidebar.dimDictHub, {
@@ -1033,6 +1201,7 @@ function Sidebar(props: {
             {navChild('processing', t.sidebar.processingCenter, <IconCompare className="h-[11px] w-[11px]" />, {
               openable: true,
               open: !!openChildren.processing,
+              inBranch: parentInBranch('processing'),
             })}
             <div className={openChildren.processing ? 'block' : 'hidden'}>
               {navGrand('ods_to_dwd_center', t.sidebar.odsToDwd, {
@@ -1053,7 +1222,7 @@ function Sidebar(props: {
               'quality',
               t.sidebar.qualityReport,
               <IconMiniCheck className="h-[11px] w-[11px]" />,
-              { openable: true, open: !!openChildren.quality },
+              { openable: true, open: !!openChildren.quality, inBranch: parentInBranch('quality') },
             )}
             <div className={openChildren.quality ? 'block' : 'hidden'}>
               {navGrand('import_quality_overview', t.sidebar.qualityOverview, {
@@ -1094,6 +1263,7 @@ function Sidebar(props: {
             {navChild('compare', t.sidebar.compare, sidebarLeafDot, {
               openable: true,
               open: !!openChildren.compare,
+              inBranch: parentInBranch('compare'),
             })}
             {openChildren.compare ? (
               <>
@@ -1128,16 +1298,14 @@ function Sidebar(props: {
           </>,
         )}
 
-        {navParent(
-          'related',
-          t.sidebar.related,
-          <IconNetwork className="h-[15px] w-[15px]" />,
-          !collapsed && relatedNavCount != null && relatedNavCount > 0 ? (
-            <span className="rounded-full bg-warn px-1.5 py-[1px] text-il-soon font-semibold text-white">
-              {relatedNavCount > 99 ? '99+' : relatedNavCount}
-            </span>
-          ) : null,
-        )}
+        {navParent('related', t.sidebar.related, <IconNetwork className="h-[15px] w-[15px]" />, {
+          badge:
+            !collapsed && relatedNavCount != null && relatedNavCount > 0 ? (
+              <span className="rounded-full bg-warn px-1.5 py-[1px] text-il-soon font-semibold text-white">
+                {relatedNavCount > 99 ? '99+' : relatedNavCount}
+              </span>
+            ) : null,
+        })}
         {navParentPanel(
           'related',
           <>
@@ -1165,16 +1333,14 @@ function Sidebar(props: {
           </>,
         )}
 
-        {navParent(
-          'flags',
-          t.sidebar.flags,
-          <IconAlert className="h-[15px] w-[15px]" />,
-          !collapsed && pendingFlagCount != null && pendingFlagCount > 0 ? (
-            <span className="rounded-full bg-danger px-1.5 py-[1px] text-il-soon font-semibold text-white">
-              {pendingFlagCount > 99 ? '99+' : pendingFlagCount}
-            </span>
-          ) : null,
-        )}
+        {navParent('flags', t.sidebar.flags, <IconAlert className="h-[15px] w-[15px]" />, {
+          badge:
+            !collapsed && pendingFlagCount != null && pendingFlagCount > 0 ? (
+              <span className="rounded-full bg-danger px-1.5 py-[1px] text-il-soon font-semibold text-white">
+                {pendingFlagCount > 99 ? '99+' : pendingFlagCount}
+              </span>
+            ) : null,
+        })}
         {navParentPanel(
           'flags',
           <>
@@ -1322,16 +1488,6 @@ function yyyymmddTodayLocal(): string {
   return `${y}${m}${day}`
 }
 
-function apiEventToImportEvent(raw: ApiImportEvent): ImportEvent {
-  return {
-    import_session_id: raw.import_session_id,
-    event_id: Number(raw.event_id),
-    ts: raw.ts,
-    type: raw.type,
-    payload: raw.payload,
-  } as ImportEvent
-}
-
 function Topbar(props: { breadcrumb: React.ReactNode }) {
   const [licenseTag, setLicenseTag] = useState<string>(t.shell.licenseTag)
 
@@ -1381,6 +1537,10 @@ function ImportUploadPage(props: {
   handoff: ImportWizardHandoff | null
   onConsumeHandoff: () => void
   onNav: (k: NavKey) => void
+  importPoll: ReturnType<typeof useImportSessionPoller>
+  importStartedAtMs: number | null
+  setImportStartedAtMs: (ms: number | null) => void
+  importLiveSummary: ReturnType<typeof deriveImportLiveSummary> | null
 }) {
   const [queue, setQueue] = useState<PickedExcel[]>([])
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set())
@@ -1402,6 +1562,10 @@ function ImportUploadPage(props: {
   const [formatCheckHint, setFormatCheckHint] = useState('')
   const [formatCheckBrowserIssues, setFormatCheckBrowserIssues] = useState<string[]>([])
   const [formatCheckYamlIssues, setFormatCheckYamlIssues] = useState<string[]>([])
+  const [formatCheckActiveIndex, setFormatCheckActiveIndex] = useState(-1)
+  const [formatCheckActivePhase, setFormatCheckActivePhase] = useState<FormatQueuePhase | null>(null)
+  const formatCheckRunRef = useRef({ index: 0, total: 0, name: '', size: 0 })
+  const [folderPickStatus, setFolderPickStatus] = useState<string | null>(null)
   const [fieldMappingConfig, setFieldMappingConfig] = useState<FieldMappingConfig>(() => FALLBACK_FIELD_MAPPING_CONFIG)
   const [mappingTemplates, setMappingTemplates] = useState<
     { template_id: string; name: string; is_active?: boolean }[]
@@ -1675,12 +1839,12 @@ function ImportUploadPage(props: {
     } catch {
       /* ignore */
     }
-    setFormatCheckStatus('passed')
+    setFormatCheckStatus('idle')
     setFormatCheckHint(t.importUpload.formatPassedFromHandoff)
     setFormatCheckBrowserIssues([])
     setFormatCheckYamlIssues([])
-    setFormatValidatedSheetScope(normalizedTargets)
-    setFormatPassTargetSig(sheetKeysSignature(normalizedTargets))
+    setFormatValidatedSheetScope(null)
+    setFormatPassTargetSig(null)
     props.onConsumeHandoff()
   }, [props.handoff, serverMaxUploadMb, props.onConsumeHandoff])
 
@@ -1689,16 +1853,20 @@ function ImportUploadPage(props: {
     const incoming = filterOutOfficeLockFiles(items)
     if (incoming.length === 0) return
     setFormatValidatedSheetScope(null)
+    // 本机路径扫描结果：整批替换队列（避免与浏览器 File 混用）
+    if (isPathDirectQueue(incoming)) {
+      setQueue(incoming)
+      setSelectedKeys(new Set(incoming.map(queueRowKey)))
+      return
+    }
     setQueue((prev) => {
-      const seen = new Set(
-        prev.map((p) => `${p.pathLabel ?? ''}|${p.file.name}:${p.file.size}:${p.file.lastModified}`),
-      )
+      const seen = new Set(prev.map(queueRowKey))
       const next = [...prev]
-      for (const { file: f, pathLabel } of incoming) {
-        const k = `${pathLabel ?? ''}|${f.name}:${f.size}:${f.lastModified}`
+      for (const row of incoming) {
+        const k = queueRowKey(row)
         if (!seen.has(k)) {
           seen.add(k)
-          next.push({ file: f, pathLabel })
+          next.push(row)
         }
       }
       return next
@@ -1707,6 +1875,7 @@ function ImportUploadPage(props: {
 
   const queueTitle =
     queue.length > 0 ? `${t.importUpload.queue}（${queue.length}）` : t.importUpload.queue
+  const folderSourceHint = useMemo(() => queueFolderSourceHint(queue), [queue])
   const queueDense = queue.length > 40
   const selectedCount = selectedKeys.size
   const allSelected = queue.length > 0 && queue.every((r) => selectedKeys.has(queueRowKey(r)))
@@ -1739,40 +1908,97 @@ function ImportUploadPage(props: {
 
   const runFormatCheck = async () => {
     if (importingRef.current || queue.length === 0) return
+    if (formatCheckStatus === 'checking') return
     setFormatCheckStatus('checking')
-    setFormatCheckHint(formatCheckProgressHint(0, queue.length))
-    await new Promise<void>((r) => setTimeout(r, 280))
-
-    const { browserIssues, yamlIssues } = await validateImportQueueFormat({
-      queue,
-      targetSheetKeys,
-      fieldMappingConfig,
-      maxUploadMb,
-      onProgress: (done, total) => setFormatCheckHint(formatCheckProgressHint(done, total)),
-    })
-
-    const total = browserIssues.length + yamlIssues.length
-    if (total > 0) {
-      setFormatCheckStatus('failed')
-      setFormatCheckBrowserIssues(browserIssues)
-      setFormatCheckYamlIssues(yamlIssues)
-      setFormatPassTargetSig(null)
-      const parts: string[] = []
-      if (browserIssues.length > 0) parts.push(`${browserIssues.length} 项结构/标准字段`)
-      if (yamlIssues.length > 0) parts.push(`${yamlIssues.length} 项 YAML 未覆盖表头`)
-      setFormatCheckHint(`${t.importUpload.formatFailed}（${parts.join('，')}，见下方分块）`)
-      return
+    setFormatCheckActiveIndex(0)
+    setFormatCheckActivePhase('file_start')
+    const first = queue[0]
+    formatCheckRunRef.current = {
+      index: 0,
+      total: queue.length,
+      name: first ? queueExcelName(first) : '',
+      size: first ? queueExcelSize(first) : 0,
     }
-    const normalizedPass = normalizeValidatedSheetScope(targetSheetKeys)
-    skipNextFormatResetRef.current = 1
-    setTargetSheetKeys(normalizedPass)
-    setFormatCheckBrowserIssues([])
-    setFormatCheckYamlIssues([])
-    setFormatCheckStatus('passed')
-    setFormatCheckHint(t.importUpload.formatPassed)
-    setFormatValidatedSheetScope(normalizedPass)
-    setFormatPassTargetSig(sheetKeysSignature(normalizedPass))
-    setFormatPassToken(Date.now())
+    setFormatCheckHint(
+      first
+        ? buildFormatCheckingHint({
+            cur: 1,
+            total: queue.length,
+            name: queueExcelName(first),
+            phase: 'file_start',
+            fileSize: queueExcelSize(first),
+          })
+        : formatCheckProgressHint(0, queue.length),
+    )
+    // 先让出一帧，保证按钮文案与提示能渲染后再做重解析
+    await new Promise<void>((r) => setTimeout(r, 50))
+
+    try {
+      const { browserIssues, yamlIssues } = await validateImportQueueFormat({
+        queue,
+        targetSheetKeys,
+        fieldMappingConfig,
+        maxUploadMb,
+        onFileStart: (index, total, fileName, fileSize) => {
+          formatCheckRunRef.current = { index, total, name: fileName, size: fileSize }
+          setFormatCheckActiveIndex(index)
+          setFormatCheckActivePhase('file_start')
+          setFormatCheckHint(
+            buildFormatCheckingHint({
+              cur: index + 1,
+              total,
+              name: fileName,
+              phase: 'file_start',
+              fileSize,
+            }),
+          )
+        },
+        onPhase: (phase, fileName) => {
+          const run = formatCheckRunRef.current
+          setFormatCheckActivePhase(phase)
+          setFormatCheckHint(
+            buildFormatCheckingHint({
+              cur: run.index + 1,
+              total: run.total,
+              name: fileName || run.name,
+              phase,
+              fileSize: run.size,
+            }),
+          )
+        },
+        onProgress: (done, total) => {
+          if (done < total) {
+            setFormatCheckHint(formatCheckProgressHint(done, total))
+          }
+        },
+      })
+
+      const totalIssues = browserIssues.length + yamlIssues.length
+      if (totalIssues > 0) {
+        setFormatCheckStatus('failed')
+        setFormatCheckBrowserIssues(browserIssues)
+        setFormatCheckYamlIssues(yamlIssues)
+        setFormatPassTargetSig(null)
+        const parts: string[] = []
+        if (browserIssues.length > 0) parts.push(`${browserIssues.length} 项结构/标准字段`)
+        if (yamlIssues.length > 0) parts.push(`${yamlIssues.length} 项 YAML 未覆盖表头`)
+        setFormatCheckHint(`${t.importUpload.formatFailed}（${parts.join('，')}；队列行下有摘要，完整列表见下方）`)
+        return
+      }
+      const normalizedPass = normalizeValidatedSheetScope(targetSheetKeys)
+      skipNextFormatResetRef.current = 1
+      setTargetSheetKeys(normalizedPass)
+      setFormatCheckBrowserIssues([])
+      setFormatCheckYamlIssues([])
+      setFormatCheckStatus('passed')
+      setFormatCheckHint(t.importUpload.formatPassed)
+      setFormatValidatedSheetScope(normalizedPass)
+      setFormatPassTargetSig(sheetKeysSignature(normalizedPass))
+      setFormatPassToken(Date.now())
+    } finally {
+      setFormatCheckActiveIndex(-1)
+      setFormatCheckActivePhase(null)
+    }
   }
 
   useEffect(() => {
@@ -1784,7 +2010,7 @@ function ImportUploadPage(props: {
     if (startImportBlockedByTargetSheetDrift) return
     if (forceReimport) {
       const ok = window.confirm(
-        '已开启“强制重导（忽略判重）”。继续后可能写入重复数据，仅建议用于扩范围补导或修复场景。是否继续导入？',
+        '已开启「覆盖已导入的同文件」。继续后将对同内容文件替换旧 ODS 落地并清理对应 DWD（未导入过的文件仍按新增）。是否继续导入？',
       )
       if (!ok) return
     }
@@ -1815,6 +2041,13 @@ function ImportUploadPage(props: {
     if (queue.length === 0) return
     if (formatCheckStatus !== 'passed') return
     if (startImportBlockedByTargetSheetDrift) return
+
+    if (forceReimport) {
+      const ok = window.confirm(
+        '已开启「覆盖已导入的同文件」。继续后将对同内容文件替换旧 ODS 落地并清理对应 DWD（未导入过的文件仍按新增）。是否继续导入？',
+      )
+      if (!ok) return
+    }
 
     const allowSimOnApiFailure =
       Boolean(import.meta.env.DEV) || import.meta.env.VITE_IMPORT_SIM_ON_FAIL === 'true'
@@ -1867,6 +2100,8 @@ function ImportUploadPage(props: {
         runQueue: target,
         importSessionId: sessionMeta.importSessionId,
         fieldMappingTemplate: sessionMeta.fieldMappingTemplate,
+        importReportJsonPath: sessionMeta.importReportJsonPath,
+        importReportRelativePath: sessionMeta.importReportRelativePath,
       })
       return true
     }
@@ -1877,45 +2112,61 @@ function ImportUploadPage(props: {
     setFailures([])
     setImportResult(null)
     setImportRunError(null)
-    setImportPhase({ kind: 'upload', cur: 0, total: target.length })
+        setImportPhase({ kind: 'upload', cur: 0, total: target.length })
     stopRef.current = false
 
     try {
       try {
-        const sid = await createImportSessionUpload({
-          batchDate: batch,
-          failPolicy: policy,
-          forceReimport,
-          targetSheetKeys: sheets,
-          maxUploadMb: capMb,
-          autoDwdAfterImport,
-          rebuildEnterpriseYearRelAfterDwd: rebuildRelAfterDwd,
-          fieldMappingTemplateId: selectedTemplateId || undefined,
-          files: target.map((r) => ({ file: r.file, pathLabel: r.pathLabel })),
-          onUploadProgress: (done, total) => {
-            setImportPhase({ kind: 'upload', cur: done, total })
-          },
-        })
-        setImportPhase({ kind: 'processing' })
-        let after = 0
+        const pathMode = isPathDirectQueue(target)
+        const sid = pathMode
+          ? await createImportSessionFromPaths({
+              batchDate: batch,
+              failPolicy: policy,
+              forceReimport,
+              targetSheetKeys: sheets,
+              autoDwdAfterImport,
+              rebuildEnterpriseYearRelAfterDwd: rebuildRelAfterDwd,
+              fieldMappingTemplateId: selectedTemplateId || undefined,
+              excelPaths: target.map((r) => String(r.absolutePath)),
+              pathLabels: target.map((r) => r.pathLabel ?? r.absolutePath ?? queueExcelName(r)),
+            })
+          : await createImportSessionUpload({
+              batchDate: batch,
+              failPolicy: policy,
+              forceReimport,
+              targetSheetKeys: sheets,
+              maxUploadMb: capMb,
+              autoDwdAfterImport,
+              rebuildEnterpriseYearRelAfterDwd: rebuildRelAfterDwd,
+              fieldMappingTemplateId: selectedTemplateId || undefined,
+              files: target.map((r) => {
+                if (!r.file) throw new Error(`${queueExcelName(r)}：缺少可上传的文件`)
+                return { file: r.file, pathLabel: r.pathLabel }
+              }),
+              onUploadProgress: (done, total) => {
+                setImportPhase({ kind: 'upload', cur: done, total })
+              },
+            })
+        if (pathMode) {
+          setImportPhase({ kind: 'processing' })
+        } else {
+          setImportPhase({ kind: 'processing' })
+        }
         let streamBroken = false
-        for (;;) {
-          if (stopRef.current) break
-          const pack = await fetchImportSessionEvents(sid, after)
-          if (!pack.ok) {
-            streamBroken = true
-            setImportRunError(pack.error?.message ?? t.importUpload.importEventsStreamError)
-            break
-          }
-          after = pack.next_after_event_id
-          for (const e of pack.events) {
-            const ev = apiEventToImportEvent(e)
+        props.setImportStartedAtMs(Date.now())
+        props.importPoll.begin(sid, {
+          onEvent: (ev) => {
             collectedEvs.push(ev)
             setImportEvents((prev) => [...prev, ev].slice(-2000))
             pushFailureFromFileResult(ev)
-          }
-          if (pack.finished) break
-          await new Promise((r) => setTimeout(r, 280))
+          },
+        })
+        while (!stopRef.current && !props.importPoll.finishedRef.current) {
+          await new Promise((r) => setTimeout(r, 250))
+        }
+        if (props.importPoll.streamErrorRef.current) {
+          streamBroken = true
+          setImportRunError(props.importPoll.streamErrorRef.current)
         }
         if (!stopRef.current && !streamBroken) {
           const ok = finalizeSnapshot('api')
@@ -1952,6 +2203,7 @@ function ImportUploadPage(props: {
     } finally {
       setImporting(false)
       setImportPhase(null)
+      props.setImportStartedAtMs(null)
       if (resetFormatAfterRun) {
         setFormatCheckStatus('idle')
         setFormatCheckHint('')
@@ -1976,8 +2228,25 @@ function ImportUploadPage(props: {
         </div>
       </div>
 
-      <div className={['mb-4 shrink-0', importing ? 'pointer-events-none opacity-60' : ''].join(' ')}>
-        <UploadZone onFiles={addFiles} />
+      <div className={['mb-4 shrink-0', importing ? 'opacity-60' : ''].join(' ')}>
+        <PathFolderSource
+          disabled={importing || formatCheckStatus === 'checking'}
+          onFiles={addFiles}
+          onStatus={setFolderPickStatus}
+        />
+        <details className="mt-2">
+          <summary className="cursor-pointer text-il-meta text-text-3">
+            {t.importUpload.pathSourceBrowserFallback}
+          </summary>
+          <div className="mt-2">
+            <UploadZone onFiles={addFiles} onFolderStatus={setFolderPickStatus} />
+          </div>
+        </details>
+        {folderPickStatus ? (
+          <div className="mt-2 rounded-[7px] border border-border-light bg-[#f7fafc] px-3 py-2 text-il-meta text-text-2">
+            {folderPickStatus}
+          </div>
+        ) : null}
       </div>
 
       <Card title={t.importUpload.templateSectionTitle} className="mb-4 shrink-0">
@@ -2272,6 +2541,11 @@ function ImportUploadPage(props: {
           <div className="text-il-page-desc text-text-3">{t.importUpload.queueEmpty}</div>
         ) : (
           <>
+            {folderSourceHint ? (
+              <div className="mb-2 rounded-[7px] border border-border-light bg-[#f7fafc] px-2.5 py-1.5 text-il-meta text-text-2">
+                {folderSourceHint}
+              </div>
+            ) : null}
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-border-light pb-2">
               <label className="flex cursor-pointer select-none items-center gap-2 text-il-meta text-text-2">
                 <input
@@ -2279,13 +2553,13 @@ function ImportUploadPage(props: {
                   className="h-3.5 w-3.5 rounded border-border text-accent focus:ring-accent"
                   checked={allSelected}
                   onChange={toggleSelectAll}
-                  disabled={importing}
+                  disabled={importing || formatCheckStatus === 'checking'}
                 />
                 {t.importUpload.queueSelectAll}
               </label>
               <button
                 type="button"
-                disabled={selectedCount === 0 || importing}
+                disabled={selectedCount === 0 || importing || formatCheckStatus === 'checking'}
                 className={[
                   'rounded-[6px] px-2.5 py-1 text-il-meta font-medium transition-colors',
                   selectedCount === 0
@@ -2300,26 +2574,46 @@ function ImportUploadPage(props: {
             </div>
             <ul>
               {queue.map((row, idx) => {
-                const f = row.file
-                const pathText = row.pathLabel?.trim()
+                const name = queueExcelName(row)
+                const size = queueExcelSize(row)
+                const pathText = (row.absolutePath || row.pathLabel || '').trim()
                 const key = queueRowKey(row)
                 const rowSelected = selectedKeys.has(key)
+                const checking = formatCheckStatus === 'checking' && formatCheckActiveIndex === idx
+                const waiting = formatCheckStatus === 'checking' && formatCheckActiveIndex >= 0 && idx > formatCheckActiveIndex
+                const doneInRun = formatCheckStatus === 'checking' && formatCheckActiveIndex >= 0 && idx < formatCheckActiveIndex
+                const statusText = queueFormatStatusText({
+                  formatCheckStatus,
+                  checking,
+                  waiting,
+                  doneInRun,
+                })
+                const statusDetail =
+                  checking && formatCheckActivePhase
+                    ? formatCheckPhaseLabel(formatCheckActivePhase)
+                    : null
+                const failReasons =
+                  formatCheckStatus === 'failed'
+                    ? queueFileFailReasons(name, formatCheckBrowserIssues, formatCheckYamlIssues)
+                    : null
                 return (
                   <li
                     key={key}
                     className={[
-                      'flex gap-2 border-b border-border-light last:border-b-0',
+                      'border-b border-border-light last:border-b-0',
                       queueDense ? 'py-1.5' : 'py-2.5',
+                      checking ? 'bg-[#f0f7ff]' : '',
                     ].join(' ')}
                   >
+                    <div className="flex gap-2">
                     <div className="flex flex-shrink-0 items-start pt-0.5">
                       <input
                         type="checkbox"
                         className="h-3.5 w-3.5 rounded border-border text-accent focus:ring-accent"
                         checked={rowSelected}
                         onChange={() => toggleRow(key)}
-                        aria-label={`${f.name}`}
-                        disabled={importing}
+                        aria-label={`${name}`}
+                        disabled={importing || formatCheckStatus === 'checking'}
                       />
                     </div>
                     <div
@@ -2337,16 +2631,57 @@ function ImportUploadPage(props: {
                           queueDense ? 'text-[11px]' : 'text-[12px]',
                         ].join(' ')}
                       >
-                        {f.name}
+                        {name}
                       </div>
                       <div
                         className={[
-                          'mt-0.5 text-text-3',
+                          'mt-0.5',
                           queueDense ? 'text-[10px]' : 'text-il-meta',
+                          checking
+                            ? 'font-medium text-accent'
+                            : formatCheckStatus === 'passed'
+                              ? 'text-[#0d7a3e]'
+                              : formatCheckStatus === 'failed'
+                                ? 'text-danger'
+                                : 'text-text-3',
                         ].join(' ')}
                       >
-                        {t.importUpload.pendingImport} · {Math.round(f.size / 1024)} KB
+                        {statusText}
+                        {statusDetail ? ` · ${statusDetail}` : ''}
+                        {' · '}
+                        {Math.round(size / 1024)} KB
                       </div>
+                      {failReasons && failReasons.lines.length > 0 ? (
+                        <div
+                          className={[
+                            'mt-1 space-y-0.5 leading-snug text-danger',
+                            queueDense ? 'text-[10px]' : 'text-il-meta',
+                          ].join(' ')}
+                        >
+                          {failReasons.lines.map((line, i) => (
+                            <div key={`fail-${i}`} className="break-words">
+                              {i === 0 ? `${t.importUpload.queueCheckFailedWhy}${line}` : line}
+                            </div>
+                          ))}
+                          {failReasons.extraCount > 0 ? (
+                            <div className="text-text-3">
+                              {t.importUpload.queueCheckFailedMore.replace(
+                                /\{n\}/g,
+                                String(failReasons.extraCount),
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : formatCheckStatus === 'failed' ? (
+                        <div
+                          className={[
+                            'mt-1 leading-snug text-text-3',
+                            queueDense ? 'text-[10px]' : 'text-il-meta',
+                          ].join(' ')}
+                        >
+                          {t.importUpload.formatFailed}
+                        </div>
+                      ) : null}
                     </div>
                     <div
                       className={[
@@ -2367,10 +2702,11 @@ function ImportUploadPage(props: {
                         title={t.importUpload.queueRemoveRowTitle}
                         className="rounded px-1.5 py-0.5 text-il-meta text-text-3 hover:bg-[#fff5f5] hover:text-danger"
                         onClick={() => removeRowsByKeys(new Set([key]))}
-                        disabled={importing}
+                        disabled={importing || formatCheckStatus === 'checking'}
                       >
                         {t.importUpload.queueRemoveRow}
                       </button>
+                    </div>
                     </div>
                   </li>
                 )
@@ -2387,6 +2723,11 @@ function ImportUploadPage(props: {
             className="flex min-h-0 min-w-0 flex-col overflow-hidden"
             bodyClassName="min-h-[min(44vh,420px)] max-h-[min(62vh,640px)] min-w-0 max-w-full flex-1 overflow-y-auto overflow-x-hidden pr-0.5 [overflow-wrap:anywhere]"
           >
+            {props.importLiveSummary?.running ? (
+              <div className="mb-3">
+                <ImportProgressStatusBar summary={props.importLiveSummary} />
+              </div>
+            ) : null}
             <div className="min-w-0 space-y-1">
               {importPhase && importEvents.length === 0 ? (
                 <div className="mb-2 text-il-meta leading-snug text-accent-mid">
@@ -2401,7 +2742,9 @@ function ImportUploadPage(props: {
                 <div className="text-il-page-desc text-text-3">{t.importUpload.importingNow}</div>
               ) : null}
               {importEvents.length > 0 ? (
-                importEvents.map((ev) => (
+                importEvents
+                  .filter((ev) => ev.type !== 'import_heartbeat')
+                  .map((ev) => (
                   <div key={ev.event_id} className="min-w-0 break-all text-[12px] text-text-3">
                     <span className="text-text-3">[{ev.type}] </span>
                     <span className="text-text-2">
@@ -2410,7 +2753,23 @@ function ImportUploadPage(props: {
                         : ev.type === 'sheet_stage'
                           ? `${ev.payload.file_name} · ${ev.payload.sheet} · ${ev.payload.stage} · ${ev.payload.state}${
                               ev.payload.message ? ` · ${ev.payload.message}` : ''
+                            }${
+                              ev.payload.rows_processed != null
+                                ? ` · 行 ${ev.payload.rows_processed}${
+                                    ev.payload.rows_total != null ? `/${ev.payload.rows_total}` : ''
+                                  }`
+                                : ''
                             }`
+                          : ev.type === 'import_progress'
+                            ? `${ev.payload.file_name ?? '—'} · ${ev.payload.sheet ?? '—'} · ${ev.payload.stage ?? '—'}${
+                                ev.payload.rows_processed != null
+                                  ? ` · 已处理 ${ev.payload.rows_processed}${
+                                      ev.payload.rows_total != null ? `/${ev.payload.rows_total}` : ''
+                                    } 行`
+                                  : ''
+                              }${
+                                ev.payload.rows_written != null ? ` · 已写入 ${ev.payload.rows_written} 行` : ''
+                              }`
                           : ev.type === 'file_result'
                             ? `${ev.payload.file_name} · 结果=${ev.payload.result}${
                                 ev.payload.file_index != null
@@ -2532,6 +2891,14 @@ function ImportUploadPage(props: {
               </div>
             ) : null}
           </div>
+          {importResult.importReportRelativePath || importResult.importReportJsonPath ? (
+            <div className="mb-3 rounded-md border border-[#b7e4c8] bg-[#f0fdf4] px-2.5 py-2 text-il-meta text-[#0d5c2e]">
+              {t.importUpload.resultServerReportSaved.replace(
+                '{path}',
+                importResult.importReportRelativePath || importResult.importReportJsonPath || '',
+              )}
+            </div>
+          ) : null}
           {collectRejectRowsForExport(importResult.events).length === 0 ? (
             <div className="mb-3 text-il-meta text-text-3">{t.importUpload.resultCsvEmpty}</div>
           ) : null}
@@ -2550,6 +2917,40 @@ function ImportUploadPage(props: {
             >
               {t.importUpload.resultDownloadCsv}
             </button>
+            {importResult.importSessionId &&
+            importResult.source === 'api' &&
+            importResult.simDueToApiFailure !== true ? (
+              <button
+                type="button"
+                className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
+                onClick={() => {
+                  void (async () => {
+                    const sid = importResult.importSessionId
+                    if (!sid) return
+                    const res = await fetchImportReport({
+                      batchId: importResult.batchDate,
+                      sessionId: sid,
+                    })
+                    if (!res.ok || !res.report) {
+                      window.alert(
+                        res.error?.message || t.importUpload.resultDownloadServerReportFailed,
+                      )
+                      return
+                    }
+                    const blob = new Blob([JSON.stringify(res.report, null, 2)], {
+                      type: 'application/json;charset=utf-8',
+                    })
+                    const a = document.createElement('a')
+                    a.href = URL.createObjectURL(blob)
+                    a.download = `InvoiceLens_导入报告_${importResult.batchDate}_${sid}.json`
+                    a.click()
+                    URL.revokeObjectURL(a.href)
+                  })()
+                }}
+              >
+                {t.importUpload.resultDownloadServerReport}
+              </button>
+            ) : null}
             {importResult.importSessionId &&
             importResult.source === 'api' &&
             importResult.simDueToApiFailure !== true ? (
@@ -2593,7 +2994,7 @@ function ImportUploadPage(props: {
         </Card>
       ) : null}
 
-      {queue.length > 0 && !importing ? (
+      {queue.length > 0 && !importing && formatCheckStatus !== 'checking' ? (
         <div
           className={[
             'mb-2 shrink-0 text-il-page-desc',
@@ -2628,11 +3029,19 @@ function ImportUploadPage(props: {
       ) : null}
       </div>
 
+      {formatCheckStatus === 'checking' && formatCheckHint ? (
+        <div className="mb-2 shrink-0 rounded-[7px] border border-accent/35 bg-[#f0f7ff] px-3 py-2 text-il-meta leading-snug text-accent-mid">
+          <span className="mr-2 inline-block h-2 w-2 animate-pulse rounded-full bg-accent align-middle" />
+          {formatCheckHint}
+        </div>
+      ) : null}
+
       <div className="flex shrink-0 flex-wrap gap-2 border-t border-border-light bg-bg pt-3 pb-0">
         <button
           type="button"
           className={[
             'rounded-[7px] border border-accent bg-white px-4 py-1.5 text-il-btn font-medium text-accent hover:bg-[#f0f7ff] disabled:cursor-not-allowed disabled:opacity-60',
+            formatCheckStatus === 'checking' ? 'border-accent bg-[#e8f2ff]' : '',
           ].join(' ')}
           disabled={queue.length === 0 || importing || formatCheckStatus === 'checking'}
           onClick={() => void runFormatCheck()}
@@ -2674,6 +3083,7 @@ function ImportUploadPage(props: {
           disabled={!importing}
           onClick={() => {
             stopRef.current = true
+            props.importPoll.requestStop()
           }}
         >
           {t.importUpload.importStop}
@@ -2683,50 +3093,67 @@ function ImportUploadPage(props: {
   )
 }
 
+function queueFolderSourceHint(queue: PickedExcel[]): string | null {
+  if (queue.length === 0) return null
+  if (isPathDirectQueue(queue)) {
+    const dirs = new Set<string>()
+    for (const row of queue) {
+      const ap = (row.absolutePath ?? '').trim().replace(/\\/g, '/')
+      const parts = ap.split('/').filter(Boolean)
+      if (parts.length >= 2) dirs.add(parts.slice(0, -1).join('/'))
+      else if (parts.length === 1) dirs.add(parts[0]!)
+    }
+    const list = [...dirs]
+    if (list.length === 1) {
+      return t.importUpload.queueFolderSource
+        .replace('{folder}', list[0]!)
+        .replace('{count}', String(queue.length))
+    }
+    if (list.length > 1) {
+      const shown = list.slice(0, 3).join('、') + (list.length > 3 ? '…' : '')
+      return t.importUpload.queueFolderSources
+        .replace('{folders}', shown)
+        .replace('{count}', String(queue.length))
+    }
+  }
+  const { roots, withRelativePath } = summarizeQueueFolderSources(queue)
+  if (roots.length === 1) {
+    return t.importUpload.queueFolderSource
+      .replace('{folder}', roots[0]!)
+      .replace('{count}', String(queue.length))
+  }
+  if (roots.length > 1) {
+    return t.importUpload.queueFolderSources
+      .replace('{folders}', roots.join('、'))
+      .replace('{count}', String(queue.length))
+  }
+  if (withRelativePath > 0) return t.importUpload.queueFolderUnknown
+  return null
+}
+
 function FormatCheckStandalonePage(props: {
   onNav: (k: NavKey) => void
-  onProceedToUploadWithHandoff: (h: ImportWizardHandoff) => void
 }) {
   const [queue, setQueue] = useState<PickedExcel[]>([])
+  const [folderPickStatus, setFolderPickStatus] = useState<string | null>(null)
   const [sheetKeyOptions, setSheetKeyOptions] = useState<string[]>(() => [...sheetMappingOptionsFallback])
-  const [targetSheetKeys, setTargetSheetKeys] = useState<string[]>(() => [...sheetMappingOptionsFallback])
   const [fieldMappingConfig, setFieldMappingConfig] = useState<FieldMappingConfig>(() => FALLBACK_FIELD_MAPPING_CONFIG)
   const [maxUploadMb, setMaxUploadMb] = useState(readStoredMaxUploadMb)
-  const [serverMaxUploadMb, setServerMaxUploadMb] = useState<number | null>(null)
   const [formatCheckStatus, setFormatCheckStatus] = useState<'idle' | 'checking' | 'passed' | 'failed'>('idle')
   const [formatCheckHint, setFormatCheckHint] = useState('')
   const [formatCheckBrowserIssues, setFormatCheckBrowserIssues] = useState<string[]>([])
   const [formatCheckYamlIssues, setFormatCheckYamlIssues] = useState<string[]>([])
+  const [formatCheckActiveIndex, setFormatCheckActiveIndex] = useState(-1)
+  const [formatCheckActivePhase, setFormatCheckActivePhase] = useState<FormatQueuePhase | null>(null)
+  const formatCheckRunRef = useRef({ index: 0, total: 0, name: '', size: 0 })
   const mappingAbortRef = useRef<AbortController | null>(null)
   const busyRef = useRef(false)
-
-  const effectiveCeiling = useMemo(
-    () =>
-      serverMaxUploadMb != null && Number.isFinite(serverMaxUploadMb) && serverMaxUploadMb >= 1
-        ? Math.floor(serverMaxUploadMb)
-        : MAX_IMPORT_FILE_MB,
-    [serverMaxUploadMb],
-  )
-
-  const persistMaxUploadMb = useCallback(
-    (raw: number) => {
-      const v = Math.max(1, Math.min(effectiveCeiling, Math.floor(Number(raw))))
-      setMaxUploadMb(v)
-      try {
-        localStorage.setItem(LS_MAX_UPLOAD_MB, String(v))
-      } catch {
-        /* ignore */
-      }
-    },
-    [effectiveCeiling],
-  )
 
   useEffect(() => {
     const ac = new AbortController()
     void (async () => {
       const r = await fetchImportLimits(ac.signal)
       if (ac.signal.aborted || !r.ok) return
-      setServerMaxUploadMb(r.max_upload_mb)
       setMaxUploadMb((prev) => {
         const cap = r.max_upload_mb
         const v = Math.max(1, Math.min(cap, prev))
@@ -2743,7 +3170,7 @@ function FormatCheckStandalonePage(props: {
     return () => ac.abort()
   }, [])
 
-  const loadSheetMappingOnce = async (source: 'startup' | 'manual') => {
+  const loadSheetMappingOnce = async () => {
     mappingAbortRef.current?.abort()
     const ac = new AbortController()
     mappingAbortRef.current = ac
@@ -2765,24 +3192,14 @@ function FormatCheckStandalonePage(props: {
         ] as string[]
 
         setSheetKeyOptions(ordered)
-        setTargetSheetKeys((prev) => {
-          const defaultPick = [...ordered]
-          if (source === 'startup') return defaultPick
-          const kept = prev.filter((k) => ordered.includes(k))
-          return kept.length > 0 ? kept : defaultPick
-        })
       }
     } catch {
       setSheetKeyOptions([...sheetMappingOptionsFallback])
-      setTargetSheetKeys((prev) => {
-        if (prev.length > 0) return prev
-        return [...sheetMappingOptionsFallback]
-      })
     }
   }
 
   useEffect(() => {
-    void loadSheetMappingOnce('startup')
+    void loadSheetMappingOnce()
     return () => mappingAbortRef.current?.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -2797,10 +3214,12 @@ function FormatCheckStandalonePage(props: {
     return () => ac.abort()
   }, [])
 
+  const precheckTargetSheetKeys = useMemo(() => [...sheetKeyOptions], [sheetKeyOptions])
+
   const queueSig = useMemo(() => queue.map(queueRowKey).join('\u0001'), [queue])
-  const targetSig = useMemo(
-    () => [...targetSheetKeys].sort((a, b) => a.localeCompare(b, 'zh-CN')).join('|'),
-    [targetSheetKeys],
+  const mappingKeysSig = useMemo(
+    () => [...sheetKeyOptions].sort((a, b) => a.localeCompare(b, 'zh-CN')).join('|'),
+    [sheetKeyOptions],
   )
 
   useEffect(() => {
@@ -2808,22 +3227,24 @@ function FormatCheckStandalonePage(props: {
     setFormatCheckHint('')
     setFormatCheckBrowserIssues([])
     setFormatCheckYamlIssues([])
-  }, [queueSig, targetSig, maxUploadMb, fieldMappingConfig])
+  }, [queueSig, mappingKeysSig, maxUploadMb, fieldMappingConfig])
 
   const addFiles = (items: PickedExcel[]) => {
     if (busyRef.current) return
     const incoming = filterOutOfficeLockFiles(items)
     if (incoming.length === 0) return
+    if (isPathDirectQueue(incoming)) {
+      setQueue(incoming)
+      return
+    }
     setQueue((prev) => {
-      const seen = new Set(
-        prev.map((p) => `${p.pathLabel ?? ''}|${p.file.name}:${p.file.size}:${p.file.lastModified}`),
-      )
+      const seen = new Set(prev.map(queueRowKey))
       const next = [...prev]
-      for (const { file: f, pathLabel } of incoming) {
-        const k = `${pathLabel ?? ''}|${f.name}:${f.size}:${f.lastModified}`
+      for (const row of incoming) {
+        const k = queueRowKey(row)
         if (!seen.has(k)) {
           seen.add(k)
-          next.push({ file: f, pathLabel })
+          next.push(row)
         }
       }
       return next
@@ -2840,16 +3261,66 @@ function FormatCheckStandalonePage(props: {
     if (busyRef.current || queue.length === 0) return
     busyRef.current = true
     setFormatCheckStatus('checking')
-    setFormatCheckHint(formatCheckProgressHint(0, queue.length))
-    await new Promise<void>((r) => setTimeout(r, 280))
+    setFormatCheckActiveIndex(0)
+    setFormatCheckActivePhase('file_start')
+    const first = queue[0]
+    formatCheckRunRef.current = {
+      index: 0,
+      total: queue.length,
+      name: first ? queueExcelName(first) : '',
+      size: first ? queueExcelSize(first) : 0,
+    }
+    setFormatCheckHint(
+      first
+        ? buildFormatCheckingHint({
+            cur: 1,
+            total: queue.length,
+            name: queueExcelName(first),
+            phase: 'file_start',
+            fileSize: queueExcelSize(first),
+          })
+        : formatCheckProgressHint(0, queue.length),
+    )
+    await new Promise<void>((r) => setTimeout(r, 50))
 
     try {
       const { browserIssues, yamlIssues } = await validateImportQueueFormat({
         queue,
-        targetSheetKeys,
+        targetSheetKeys: precheckTargetSheetKeys,
         fieldMappingConfig,
         maxUploadMb,
-        onProgress: (done, total) => setFormatCheckHint(formatCheckProgressHint(done, total)),
+        onFileStart: (index, total, fileName, fileSize) => {
+          formatCheckRunRef.current = { index, total, name: fileName, size: fileSize }
+          setFormatCheckActiveIndex(index)
+          setFormatCheckActivePhase('file_start')
+          setFormatCheckHint(
+            buildFormatCheckingHint({
+              cur: index + 1,
+              total,
+              name: fileName,
+              phase: 'file_start',
+              fileSize,
+            }),
+          )
+        },
+        onPhase: (phase, fileName) => {
+          const run = formatCheckRunRef.current
+          setFormatCheckActivePhase(phase)
+          setFormatCheckHint(
+            buildFormatCheckingHint({
+              cur: run.index + 1,
+              total: run.total,
+              name: fileName || run.name,
+              phase,
+              fileSize: run.size,
+            }),
+          )
+        },
+        onProgress: (done, total) => {
+          if (done < total) {
+            setFormatCheckHint(formatCheckProgressHint(done, total))
+          }
+        },
       })
 
       const total = browserIssues.length + yamlIssues.length
@@ -2860,20 +3331,23 @@ function FormatCheckStandalonePage(props: {
         const parts: string[] = []
         if (browserIssues.length > 0) parts.push(`${browserIssues.length} 项结构/标准字段`)
         if (yamlIssues.length > 0) parts.push(`${yamlIssues.length} 项 YAML 未覆盖表头`)
-        setFormatCheckHint(`${t.importUpload.formatFailed}（${parts.join('，')}，见下方分块）`)
+        setFormatCheckHint(`${t.importUpload.formatPrecheckFailed}（${parts.join('，')}；队列行下有摘要，完整列表见下方）`)
         return
       }
       setFormatCheckBrowserIssues([])
       setFormatCheckYamlIssues([])
       setFormatCheckStatus('passed')
-      setFormatCheckHint(t.importUpload.formatPassed)
+      setFormatCheckHint(t.importUpload.formatPrecheckPassed)
     } finally {
       busyRef.current = false
+      setFormatCheckActiveIndex(-1)
+      setFormatCheckActivePhase(null)
     }
   }
 
   const queueTitle =
     queue.length > 0 ? `${t.importUpload.queue}（${queue.length}）` : t.importUpload.queue
+  const folderSourceHint = useMemo(() => queueFolderSourceHint(queue), [queue])
 
   return (
     <div className="flex min-h-0 flex-col p-[22px]">
@@ -2887,136 +3361,118 @@ function FormatCheckStandalonePage(props: {
       </div>
 
       <div className={['mb-4 shrink-0', formatCheckStatus === 'checking' ? 'pointer-events-none opacity-60' : ''].join(' ')}>
-        <UploadZone onFiles={addFiles} />
+        <PathFolderSource
+          disabled={formatCheckStatus === 'checking'}
+          onFiles={addFiles}
+          onStatus={setFolderPickStatus}
+        />
+        <details className="mt-2">
+          <summary className="cursor-pointer text-il-meta text-text-3">
+            {t.importUpload.pathSourceBrowserFallback}
+          </summary>
+          <div className="mt-2">
+            <UploadZone onFiles={addFiles} onFolderStatus={setFolderPickStatus} />
+          </div>
+        </details>
+        {folderPickStatus ? (
+          <div className="mt-2 rounded-[7px] border border-border-light bg-[#f7fafc] px-3 py-2 text-il-meta text-text-2">
+            {folderPickStatus}
+          </div>
+        ) : null}
       </div>
-
-      <Card title={t.importUpload.formatCheckParamsCard} className="mb-4 shrink-0">
-        <div className="mb-2 flex flex-wrap items-stretch gap-3">
-          <div className="w-[92px] shrink-0 sm:w-[100px]">
-            <label className="mb-1 block text-il-label font-medium leading-tight text-text-2">
-              {t.importUpload.labelMaxFileMb}
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={effectiveCeiling}
-              title={t.importUpload.hintMaxFileMb.replace(/\{mb\}/g, String(effectiveCeiling))}
-              className="w-full rounded-[7px] border border-border bg-[#fafbfc] px-2 py-[7px] text-il-input text-text outline-none focus:border-accent focus:bg-white"
-              value={maxUploadMb}
-              onChange={(e) => {
-                const n = Number(e.target.value)
-                if (!Number.isFinite(n)) return
-                persistMaxUploadMb(n)
-              }}
-              disabled={formatCheckStatus === 'checking'}
-            />
-          </div>
-        </div>
-        <div className="mb-3 text-il-meta leading-snug text-text-3">
-          {t.importUpload.hintMaxFileMb.replace(/\{mb\}/g, String(effectiveCeiling))}
-        </div>
-
-        <div className="mt-4">
-          <div className="mb-2 flex items-center justify-between gap-3">
-            <div className="text-[12px] font-normal text-text-2">{t.importUpload.targetSheets}</div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={formatCheckStatus === 'checking'}
-                className={[
-                  'rounded-[7px] bg-accent px-4 py-1.5 text-il-btn font-medium text-white hover:bg-accent-mid disabled:cursor-not-allowed disabled:opacity-60',
-                  formatCheckStatus === 'checking' ? 'opacity-60' : '',
-                ].join(' ')}
-                onClick={() => setTargetSheetKeys([...sheetKeyOptions])}
-              >
-                {t.importUpload.targetSheetsSelectAll}
-              </button>
-              <button
-                type="button"
-                disabled={formatCheckStatus === 'checking'}
-                className={[
-                  'rounded-[7px] border border-border bg-white px-2.5 py-1 text-il-btn text-text-2 hover:border-danger hover:text-danger',
-                  formatCheckStatus === 'checking' ? 'opacity-60' : '',
-                ].join(' ')}
-                onClick={() => setTargetSheetKeys([])}
-              >
-                {t.importUpload.targetSheetsClearAll}
-              </button>
-              <button
-                type="button"
-                disabled={formatCheckStatus === 'checking'}
-                className={[
-                  'rounded-[7px] border px-2.5 py-1 text-il-btn text-text-2 hover:border-accent hover:text-accent',
-                  formatCheckStatus === 'checking' ? 'opacity-60' : '',
-                ].join(' ')}
-                onClick={() => void loadSheetMappingOnce('manual')}
-                title="从本地配置刷新映射"
-              >
-                {t.importUpload.targetSheetsRefresh}
-              </button>
-            </div>
-          </div>
-
-          <div className={TARGET_SHEET_AREA_SCROLL_CLASS}>
-            <div className="grid grid-cols-2 gap-x-6 gap-y-1 md:grid-cols-4">
-              {sheetKeyOptions.map((k) => {
-                const checked = targetSheetKeys.includes(k)
-                return (
-                  <label
-                    key={k}
-                    className="mb-1 break-inside-avoid flex cursor-pointer select-none items-center gap-2"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={formatCheckStatus === 'checking'}
-                      onChange={() => {
-                        setTargetSheetKeys((prev) => {
-                          if (prev.includes(k)) return prev.filter((x) => x !== k)
-                          return [...prev, k]
-                        })
-                      }}
-                      className="h-3.5 w-3.5 rounded border-border text-accent focus:ring-accent"
-                    />
-                    <span className="truncate text-[12px] text-text-2" title={k}>
-                      {k}
-                    </span>
-                  </label>
-                )
-              })}
-            </div>
-          </div>
-        </div>
-      </Card>
 
       <Card
         title={queueTitle}
-        className="mb-4 shrink-0"
-        bodyClassName={queue.length > 0 ? 'max-h-[min(280px,42vh)] overflow-y-auto pr-0.5' : undefined}
+        className={queue.length === 0 ? 'mb-3 shrink-0' : 'mb-4 shrink-0'}
+        bodyClassName={queue.length > 0 ? 'max-h-[min(220px,36vh)] overflow-y-auto pr-0.5' : undefined}
       >
         {queue.length === 0 ? (
-          <div className="text-il-page-desc text-text-3">{t.importUpload.queueEmpty}</div>
+          <p className="py-0.5 text-il-meta leading-snug text-text-3">{t.importUpload.formatCheckQueueEmpty}</p>
         ) : (
+          <>
+            <FormatCheckQueueSizeSummary queue={queue} maxUploadMb={maxUploadMb} />
+            {folderSourceHint ? (
+              <div className="mb-2 rounded-[7px] border border-border-light bg-[#f7fafc] px-2.5 py-1.5 text-il-meta text-text-2">
+                {folderSourceHint}
+              </div>
+            ) : null}
           <ul>
             {queue.map((row, idx) => {
-              const f = row.file
-              const pathText = row.pathLabel?.trim()
+              const name = queueExcelName(row)
+              const size = queueExcelSize(row)
+              const pathText = (row.absolutePath || row.pathLabel || '').trim()
               const key = queueRowKey(row)
+              const checking = formatCheckStatus === 'checking' && formatCheckActiveIndex === idx
+              const waiting = formatCheckStatus === 'checking' && formatCheckActiveIndex >= 0 && idx > formatCheckActiveIndex
+              const doneInRun = formatCheckStatus === 'checking' && formatCheckActiveIndex >= 0 && idx < formatCheckActiveIndex
+              const statusText = queueFormatStatusText({
+                formatCheckStatus,
+                checking,
+                waiting,
+                doneInRun,
+              })
+              const statusDetail =
+                checking && formatCheckActivePhase
+                  ? formatCheckPhaseLabel(formatCheckActivePhase)
+                  : null
+              const failReasons =
+                formatCheckStatus === 'failed'
+                  ? queueFileFailReasons(name, formatCheckBrowserIssues, formatCheckYamlIssues)
+                  : null
               return (
                 <li
                   key={key}
-                  className="flex gap-2 border-b border-border-light py-2.5 last:border-b-0"
+                  className={[
+                    'border-b border-border-light py-2.5 last:border-b-0',
+                    checking ? 'bg-[#f0f7ff]' : '',
+                  ].join(' ')}
                 >
+                  <div className="flex gap-2">
                   <div
                     className="flex flex-shrink-0 items-center justify-center rounded-full bg-accent font-semibold text-white h-[23px] w-[23px] text-il-meta"
                   >
                     {idx + 1}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[12px] font-medium text-text">{f.name}</div>
-                    <div className="mt-0.5 text-il-meta text-text-3">
-                      {t.importUpload.pendingImport} · {Math.round(f.size / 1024)} KB
+                    <div className="truncate text-[12px] font-medium text-text">{name}</div>
+                    <div
+                      className={[
+                        'mt-0.5 text-il-meta',
+                        checking
+                          ? 'font-medium text-accent'
+                          : formatCheckStatus === 'passed'
+                            ? 'text-[#0d7a3e]'
+                            : formatCheckStatus === 'failed'
+                              ? 'text-danger'
+                              : 'text-text-3',
+                      ].join(' ')}
+                    >
+                      {statusText}
+                      {statusDetail ? ` · ${statusDetail}` : ''}
+                      {' · '}
+                      {Math.round(size / 1024)} KB
                     </div>
+                    {failReasons && failReasons.lines.length > 0 ? (
+                      <div className="mt-1 space-y-0.5 text-il-meta leading-snug text-danger">
+                        {failReasons.lines.map((line, i) => (
+                          <div key={`fail-${i}`} className="break-words">
+                            {i === 0 ? `${t.importUpload.queueCheckFailedWhy}${line}` : line}
+                          </div>
+                        ))}
+                        {failReasons.extraCount > 0 ? (
+                          <div className="text-text-3">
+                            {t.importUpload.queueCheckFailedMore.replace(
+                              /\{n\}/g,
+                              String(failReasons.extraCount),
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : formatCheckStatus === 'failed' ? (
+                      <div className="mt-1 text-il-meta leading-snug text-text-3">
+                        {t.importUpload.formatFailed}
+                      </div>
+                    ) : null}
                   </div>
                   <div
                     className="min-w-0 flex-1 text-right text-[11px]"
@@ -3039,10 +3495,12 @@ function FormatCheckStandalonePage(props: {
                       {t.importUpload.queueRemoveRow}
                     </button>
                   </div>
+                  </div>
                 </li>
               )
             })}
           </ul>
+          </>
         )}
       </Card>
 
@@ -3052,61 +3510,60 @@ function FormatCheckStandalonePage(props: {
         disabled={formatCheckStatus === 'checking'}
       />
 
-      {queue.length > 0 ? (
-        <div
-          className={[
-            'mb-2 shrink-0 text-il-page-desc',
-            formatCheckStatus === 'passed'
-              ? 'text-[#0d7a3e]'
-              : formatCheckStatus === 'failed'
-                ? 'text-danger'
-                : 'text-text-3',
-          ].join(' ')}
-        >
-          {formatCheckStatus === 'idle' && !formatCheckHint ? t.importUpload.formatIdleHint : formatCheckHint}
-        </div>
-      ) : null}
+      <Card title={t.importUpload.formatPrecheckSectionTitle} className="mb-4 shrink-0">
+        <p className="mb-3 text-il-meta leading-relaxed text-text-3">{t.importUpload.formatPrecheckSectionDesc}</p>
 
-      {queue.length > 0 &&
-      formatCheckStatus === 'failed' &&
-      (formatCheckBrowserIssues.length > 0 || formatCheckYamlIssues.length > 0) ? (
-        <FormatCheckIssueBlocks
-          browserIssues={formatCheckBrowserIssues}
-          yamlIssues={formatCheckYamlIssues}
-        />
-      ) : null}
+        {formatCheckStatus === 'checking' && formatCheckHint ? (
+          <div className="mb-3 rounded-[7px] border border-accent/35 bg-[#f0f7ff] px-3 py-2 text-il-meta leading-snug text-accent-mid">
+            <span className="mr-2 inline-block h-2 w-2 animate-pulse rounded-full bg-accent align-middle" />
+            {formatCheckHint}
+          </div>
+        ) : null}
+
+        {queue.length > 0 && formatCheckStatus !== 'checking' ? (
+          <div
+            className={[
+              'mb-3 text-il-page-desc',
+              formatCheckStatus === 'passed'
+                ? 'text-[#0d7a3e]'
+                : formatCheckStatus === 'failed'
+                  ? 'text-danger'
+                  : 'text-text-3',
+            ].join(' ')}
+          >
+            {formatCheckStatus === 'idle' && !formatCheckHint ? t.importUpload.formatIdleHint : formatCheckHint}
+          </div>
+        ) : null}
+
+        {queue.length > 0 &&
+        formatCheckStatus === 'failed' &&
+        (formatCheckBrowserIssues.length > 0 || formatCheckYamlIssues.length > 0) ? (
+          <FormatCheckIssueBlocks
+            browserIssues={formatCheckBrowserIssues}
+            yamlIssues={formatCheckYamlIssues}
+          />
+        ) : null}
+      </Card>
 
       <div className="mt-auto flex shrink-0 flex-wrap gap-2 border-t border-border-light bg-bg pt-4">
         <button
           type="button"
           className={[
             'rounded-[7px] border border-accent bg-white px-4 py-1.5 text-il-btn font-medium text-accent hover:bg-[#f0f7ff] disabled:cursor-not-allowed disabled:opacity-60',
+            formatCheckStatus === 'checking' ? 'border-accent bg-[#e8f2ff]' : '',
           ].join(' ')}
           disabled={queue.length === 0 || formatCheckStatus === 'checking'}
           onClick={() => void runFormatCheck()}
         >
-          {formatCheckStatus === 'checking' ? t.importUpload.formatChecking : t.importUpload.formatCheck}
-        </button>
-        <button
-          type="button"
-          className="rounded-[7px] bg-accent px-4 py-1.5 text-il-btn font-medium text-white hover:bg-accent-mid disabled:cursor-not-allowed disabled:opacity-60"
-          disabled={queue.length === 0 || formatCheckStatus !== 'passed'}
-          onClick={() =>
-            props.onProceedToUploadWithHandoff({
-              queue,
-              targetSheetKeys: [...targetSheetKeys],
-              maxUploadMb,
-            })
-          }
-        >
-          {t.importUpload.formatCheckGoUploadPassed}
+          {formatCheckStatus === 'checking' ? t.importUpload.formatChecking : t.importUpload.formatPrecheckRun}
         </button>
         <button
           type="button"
           className="rounded-[7px] border border-border bg-white px-4 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
+          title={t.importUpload.formatCheckPageNavImportTitle}
           onClick={() => props.onNav('import_wizard_upload')}
         >
-          {t.importUpload.formatCheckPageCta}
+          {t.importUpload.formatCheckPageNavImport}
         </button>
       </div>
     </div>
@@ -3118,10 +3575,36 @@ function AppShell(props: {
   nav: NavKey
   importHandoff: ImportWizardHandoff | null
   onConsumeImportHandoff: () => void
-  onProceedToUploadWithHandoff: (h: ImportWizardHandoff) => void
   onNav: (k: NavKey) => void
   onLogout: () => void
 }) {
+  const importPoll = useImportSessionPoller()
+  const [importStartedAtMs, setImportStartedAtMs] = useState<number | null>(null)
+  const [liveClockMs, setLiveClockMs] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (!importPoll.state.sessionId || importPoll.state.finished) return
+    const id = window.setInterval(() => setLiveClockMs(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [importPoll.state.sessionId, importPoll.state.finished])
+
+  const importLiveSummary = useMemo(() => {
+    if (!importPoll.state.sessionId || importStartedAtMs == null) return null
+    return deriveImportLiveSummary(importPoll.state.events, {
+      startedAtMs: importStartedAtMs,
+      nowMs: liveClockMs,
+      finished: importPoll.state.finished,
+    })
+  }, [
+    importPoll.state.sessionId,
+    importPoll.state.events,
+    importPoll.state.finished,
+    importStartedAtMs,
+    liveClockMs,
+  ])
+
+  const importPageKeepAlive = importStartedAtMs != null
+
   useEffect(() => {
     if (canAccessNav(props.user.role, props.nav)) return
     props.onNav(defaultNavForRole(props.user.role))
@@ -3142,11 +3625,25 @@ function AppShell(props: {
           <b className="text-text font-medium">{t.breadcrumb.formatCheck}</b>
         </>
       )
+    if (props.nav === 'import_wizard_ods_overview')
+      return (
+        <>
+          {t.breadcrumb.invoiceData} / {t.breadcrumb.importWizard} /{' '}
+          <b className="text-text font-medium">{t.breadcrumb.odsOverview}</b>
+        </>
+      )
     if (props.nav === 'import_wizard_preview')
       return (
         <>
           {t.breadcrumb.invoiceData} / {t.breadcrumb.importWizard} /{' '}
           <b className="text-text font-medium">{t.breadcrumb.dataPreview}</b>
+        </>
+      )
+    if (props.nav === 'import_wizard_history')
+      return (
+        <>
+          {t.breadcrumb.invoiceData} / {t.breadcrumb.importWizard} /{' '}
+          <b className="text-text font-medium">{t.breadcrumb.importHistoryLedger}</b>
         </>
       )
     if (props.nav === 'ods_to_dwd_center')
@@ -3571,14 +4068,24 @@ function AppShell(props: {
   return (
     <RbacProvider role={props.user.role}>
       <div className="flex h-screen overflow-hidden">
-        <Sidebar nav={props.nav} onNav={props.onNav} user={props.user} onLogout={props.onLogout} />
+        <Sidebar
+          nav={props.nav}
+          onNav={props.onNav}
+          user={props.user}
+          onLogout={props.onLogout}
+          importLiveRunning={importLiveSummary?.running === true}
+          onOpenImportProgress={() => props.onNav('import_wizard_upload')}
+        />
       <div className="flex flex-1 flex-col overflow-hidden bg-bg">
         <Topbar breadcrumb={breadcrumb} />
         <div
           className={
             props.nav === 'import_wizard_format_check'
               ? 'flex min-h-0 flex-1 flex-col overflow-y-auto'
-              : props.nav === 'import_wizard_upload' || props.nav === 'import_wizard_preview'
+              : props.nav === 'import_wizard_upload' ||
+                  props.nav === 'import_wizard_preview' ||
+                  props.nav === 'import_wizard_ods_overview' ||
+                  props.nav === 'import_wizard_history'
                 ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
                 : props.nav === 'dim_enterprise_library'
                   ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
@@ -3588,16 +4095,23 @@ function AppShell(props: {
           {props.nav === 'dwd_to_dim_center' ? (
             <DwdToDimCenterPage onNav={props.onNav} />
           ) : props.nav === 'import_wizard_format_check' ? (
-            <FormatCheckStandalonePage
-              onNav={props.onNav}
-              onProceedToUploadWithHandoff={props.onProceedToUploadWithHandoff}
-            />
-          ) : props.nav === 'import_wizard_upload' ? (
-            <ImportUploadPage
-              handoff={props.importHandoff}
-              onConsumeHandoff={props.onConsumeImportHandoff}
-              onNav={props.onNav}
-            />
+            <FormatCheckStandalonePage onNav={props.onNav} />
+          ) : props.nav === 'import_wizard_history' ? (
+            <ImportLedgerPage onNav={props.onNav} />
+          ) : props.nav === 'import_wizard_ods_overview' ? (
+            <OdsOverviewPage onNav={props.onNav} />
+          ) : props.nav === 'import_wizard_upload' || importPageKeepAlive ? (
+            <div className={props.nav === 'import_wizard_upload' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}>
+              <ImportUploadPage
+                handoff={props.importHandoff}
+                onConsumeHandoff={props.onConsumeImportHandoff}
+                onNav={props.onNav}
+                importPoll={importPoll}
+                importStartedAtMs={importStartedAtMs}
+                setImportStartedAtMs={setImportStartedAtMs}
+                importLiveSummary={importLiveSummary}
+              />
+            </div>
           ) : props.nav === 'import_wizard_preview' ? (
             <DataPreviewPage onNav={props.onNav} />
           ) : props.nav === 'ods_to_dwd_center' ? (
@@ -3843,15 +4357,6 @@ export default function App() {
   const consumeImportHandoff = useCallback(() => {
     setState((s) => (s.kind === 'logged_in' ? { ...s, importHandoff: null } : s))
   }, [])
-  const proceedToUploadWithHandoff = useCallback((h: ImportWizardHandoff) => {
-    setState((s) => {
-      if (s.kind !== 'logged_in') return s
-      const nav = canAccessNav(s.user.role, 'import_wizard_upload')
-        ? 'import_wizard_upload'
-        : defaultNavForRole(s.user.role)
-      return { ...s, importHandoff: h, nav }
-    })
-  }, [])
 
   const handleLogout = useCallback(() => {
     void postAuthLogout().finally(() => forceLogout(false))
@@ -3888,7 +4393,6 @@ export default function App() {
       nav={state.nav}
       importHandoff={state.importHandoff}
       onConsumeImportHandoff={consumeImportHandoff}
-      onProceedToUploadWithHandoff={proceedToUploadWithHandoff}
       onNav={(nav) => setState((s) => (s.kind === 'logged_in' ? { ...s, nav } : s))}
       onLogout={handleLogout}
     />

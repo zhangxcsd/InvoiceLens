@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Card } from '../components/Card'
-import type { PickedExcel } from '../components/UploadZone'
+import { queueExcelName, queueExcelSize, type PickedExcel } from '../components/UploadZone'
 import { zhCN as t } from '../copy/zh-CN'
 import { aggregateSheetCoverage, type AggregatedSheetCoverage } from './sheetCoverageScan'
+import { isPathDirectQueue } from '../components/UploadZone'
 
 export function SheetCoveragePanel(props: {
   queue: PickedExcel[]
@@ -14,8 +15,11 @@ export function SheetCoveragePanel(props: {
   const [scanProgress, setScanProgress] = useState<{ done: number; total: number } | null>(null)
   const [result, setResult] = useState<AggregatedSheetCoverage | null>(null)
   const [scanError, setScanError] = useState<string | null>(null)
+  const pathMode = isPathDirectQueue(queue)
 
-  const queueSig = queue.map((r) => `${r.file.name}:${r.file.size}:${r.file.lastModified}`).join('\u0001')
+  const queueSig = queue
+    .map((r) => `${r.absolutePath ?? ''}|${queueExcelName(r)}:${queueExcelSize(r)}`)
+    .join('\u0001')
   const keysSig = useMemo(() => knownSheetKeys.map((k) => String(k).trim()).join('\u0001'), [knownSheetKeys])
 
   useEffect(() => {
@@ -25,6 +29,10 @@ export function SheetCoveragePanel(props: {
 
   const runScan = async () => {
     if (queue.length === 0 || disabled || scanning) return
+    if (pathMode || queue.some((r) => !r.file)) {
+      setScanError(t.importUpload.sheetCoveragePathQueueHint)
+      return
+    }
     const total = queue.length
     setScanning(true)
     setScanError(null)

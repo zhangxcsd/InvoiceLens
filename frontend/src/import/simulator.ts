@@ -1,4 +1,5 @@
-import type { PickedExcel } from '../components/UploadZone'
+import { queueExcelName, queueExcelSize, type PickedExcel } from '../components/UploadZone'
+import { queueRowKey } from './importQueueUtils'
 import type { ImportEvent, ImportFailPolicy, ImportFailureRecord, ImportStage } from './eventTypes'
 
 function nowIso() {
@@ -66,16 +67,17 @@ export async function runSimulatedImport(args: SimRunArgs) {
   for (let i = 0; i < args.queue.length; i++) {
     if (args.should_stop()) break
     const row = args.queue[i]
-    const f = row.file
-    const file_key = `${row.pathLabel ?? ''}|${f.name}|${f.size}|${f.lastModified}`
+    const name = queueExcelName(row)
+    const size = queueExcelSize(row)
+    const file_key = queueRowKey(row)
 
     emit({
       type: 'file_start',
       payload: {
         file_key,
-        file_name: f.name,
-        path_label: row.pathLabel,
-        file_size_kb: Math.round(f.size / 1024),
+        file_name: name,
+        path_label: row.pathLabel ?? row.absolutePath,
+        file_size_kb: Math.round(size / 1024),
         file_index: i + 1,
         total_files: args.queue.length,
       },
@@ -96,14 +98,14 @@ export async function runSimulatedImport(args: SimRunArgs) {
           type: 'sheet_stage',
           payload: {
             file_key,
-            file_name: f.name,
+            file_name: name,
             sheet,
             stage,
             state: 'running',
           },
         })
 
-        const fail = stableFail(f.name, sheet, stage)
+        const fail = stableFail(name, sheet, stage)
         if (fail) {
           fileFailed = true
           const reason = `${sheet} · ${stage} 失败（预检）`
@@ -111,7 +113,7 @@ export async function runSimulatedImport(args: SimRunArgs) {
             type: 'sheet_stage',
             payload: {
               file_key,
-              file_name: f.name,
+              file_name: name,
               sheet,
               stage,
               state: 'fail',
@@ -121,7 +123,7 @@ export async function runSimulatedImport(args: SimRunArgs) {
           })
           args.on_failure({
             file_key,
-            file_name: f.name,
+            file_name: name,
             sheet,
             stage,
             reason,
@@ -133,7 +135,7 @@ export async function runSimulatedImport(args: SimRunArgs) {
 
         emit({
           type: 'sheet_stage',
-          payload: { file_key, file_name: f.name, sheet, stage, state: 'pass' },
+          payload: { file_key, file_name: name, sheet, stage, state: 'pass' },
         })
       }
     }
@@ -148,10 +150,10 @@ export async function runSimulatedImport(args: SimRunArgs) {
 
         emit({
           type: 'sheet_stage',
-          payload: { file_key, file_name: f.name, sheet, stage, state: 'running' },
+          payload: { file_key, file_name: name, sheet, stage, state: 'running' },
         })
 
-        const fail = stableFail(f.name, sheet, stage)
+        const fail = stableFail(name, sheet, stage)
         if (fail) {
           fileFailed = true
           const reason = `${sheet} · write_ods 失败（写出）`
@@ -159,7 +161,7 @@ export async function runSimulatedImport(args: SimRunArgs) {
             type: 'sheet_stage',
             payload: {
               file_key,
-              file_name: f.name,
+              file_name: name,
               sheet,
               stage,
               state: 'fail',
@@ -169,7 +171,7 @@ export async function runSimulatedImport(args: SimRunArgs) {
           })
           args.on_failure({
             file_key,
-            file_name: f.name,
+            file_name: name,
             sheet,
             stage,
             reason,
@@ -182,19 +184,19 @@ export async function runSimulatedImport(args: SimRunArgs) {
         writtenSheets.push(sheet)
         emit({
           type: 'sheet_stage',
-          payload: { file_key, file_name: f.name, sheet, stage, state: 'ok' },
+          payload: { file_key, file_name: name, sheet, stage, state: 'ok' },
         })
       }
     }
 
     if (!fileFailed) {
       okFiles += 1
-      const demoReject = (i + f.name.length) % 9 === 0 && args.target_sheet_keys.length > 0
+      const demoReject = (i + name.length) % 9 === 0 && args.target_sheet_keys.length > 0
       emit({
         type: 'file_result',
         payload: {
           file_key,
-          file_name: f.name,
+          file_name: name,
           file_index: i + 1,
           total_files: args.queue.length,
           result: 'success',
@@ -227,7 +229,7 @@ export async function runSimulatedImport(args: SimRunArgs) {
         type: 'file_result',
         payload: {
           file_key,
-          file_name: f.name,
+          file_name: name,
           file_index: i + 1,
           total_files: args.queue.length,
           result: 'failed',
@@ -242,7 +244,7 @@ export async function runSimulatedImport(args: SimRunArgs) {
       type: 'file_result',
       payload: {
         file_key,
-        file_name: f.name,
+        file_name: name,
         file_index: i + 1,
         total_files: args.queue.length,
         result: 'skipped',

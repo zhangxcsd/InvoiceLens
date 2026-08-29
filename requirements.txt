@@ -5,6 +5,7 @@ pandas
 plotly
 python-docx
 openpyxl
+python-calamine
 xlrd
 PyYAML
 pypinyin>=0.51.0

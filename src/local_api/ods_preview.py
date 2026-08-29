@@ -730,6 +730,526 @@ def list_ods_preview_batches(conn: Any, *, limit: int = 80) -> dict[str, Any]:
     return {"ok": True, "batches": batches, "ods_dir_hint": _effective_ods_dir()}
 
 
+def _format_bytes(n: int) -> str:
+    v = max(0, int(n or 0))
+    if v < 1024:
+        return f"{v} B"
+    if v < 1024 * 1024:
+        return f"{v / 1024:.1f} KB"
+    if v < 1024 * 1024 * 1024:
+        return f"{v / (1024 * 1024):.1f} MB"
+    return f"{v / (1024 * 1024 * 1024):.2f} GB"
+
+
+def _batch_id_from_ods_dirname(name: str) -> str:
+    s = str(name or "").strip()
+    if s.startswith("批次="):
+        return s.split("=", 1)[-1].strip()
+    return ""
+
+
+def _scan_ods_storage(ods_dir: str, *, max_files: int = 20000) -> dict[str, Any]:
+    """
+    只读扫描 ODS 落盘根目录：批次目录数、Parquet 文件数与总字节。
+    不读 Parquet 本体；文件数达上限时 truncated=true。
+    """
+    root = Path(str(ods_dir or "").strip() or ".")
+    out: dict[str, Any] = {
+        "ods_dir": str(root),
+        "exists": False,
+        "batch_dir_count": 0,
+        "parquet_file_count": 0,
+        "total_bytes": 0,
+        "manifest_file_count": 0,
+        "by_batch": {},  # batch_id -> {parquet_file_count, total_bytes}
+        "truncated": False,
+        "error": None,
+    }
+    try:
+        if not root.is_dir():
+            return out
+        out["exists"] = True
+        by_batch: dict[str, dict[str, int]] = {}
+        batch_dirs = 0
+        for child in root.iterdir():
+            if not child.is_dir():
+                continue
+            bid = _batch_id_from_ods_dirname(child.name)
+            if bid:
+                batch_dirs += 1
+                by_batch.setdefault(bid, {"parquet_file_count": 0, "total_bytes": 0})
+        out["batch_dir_count"] = batch_dirs
+
+        parquet_count = 0
+        total_bytes = 0
+        truncated = False
+        # 优先扫批次目录，避免把 manifests 等杂项目录算进业务占用
+        scan_roots = [p for p in root.iterdir() if p.is_dir() and _batch_id_from_ods_dirname(p.name)]
+        if not scan_roots:
+            scan_roots = [root]
+        for base in scan_roots:
+            bid = _batch_id_from_ods_dirname(base.name) or ""
+            try:
+                for fp in base.rglob("*.parquet"):
+                    if parquet_count >= max_files:
+                        truncated = True
+                        break
+                    if not fp.is_file():
+                        continue
+                    try:
+                        sz = int(fp.stat().st_size)
+                    except OSError:
+                        sz = 0
+                    parquet_count += 1
+                    total_bytes += max(0, sz)
+                    if bid:
+                        st = by_batch.setdefault(bid, {"parquet_file_count": 0, "total_bytes": 0})
+                        st["parquet_file_count"] += 1
+                        st["total_bytes"] += max(0, sz)
+            except Exception:
+                # 单批次扫描失败不影响总览
+                continue
+            if truncated:
+                break
+
+        manifest_count = 0
+        manifests_root = root / "manifests"
+        if manifests_root.is_dir():
+            try:
+                for mf in manifests_root.rglob("manifest_*.json"):
+                    if mf.is_file():
+                        manifest_count += 1
+                        if manifest_count >= max_files:
+                            break
+            except Exception:
+                pass
+
+        out["parquet_file_count"] = parquet_count
+        out["total_bytes"] = total_bytes
+        out["manifest_file_count"] = manifest_count
+        out["by_batch"] = by_batch
+        out["truncated"] = truncated
+    except Exception as exc:
+        out["error"] = {
+            "message": "扫描 ODS 落盘目录失败",
+            "exception_type": type(exc).__name__,
+            "detail": str(exc),
+        }
+    return out
+
+
+def _build_reconcile_hints(
+    *,
+    sessions: list[dict[str, Any]],
+    storage_by_batch: dict[str, Any],
+    ods_dir: str,
+    conn: Any,
+    sample_limit: int = 8,
+) -> dict[str, Any]:
+    """
+    台账 / 日志 / 磁盘三方只读对账提示（不 heal、不删）。
+    """
+    lim = max(1, min(int(sample_limit), 20))
+    hints: dict[str, Any] = {
+        "ok": True,
+        "report_landed_missing_log": 0,
+        "log_paths_missing_on_disk": 0,
+        "disk_batch_dirs_not_in_log": 0,
+        "samples": {
+            "report_landed_missing_log": [],
+            "log_paths_missing_on_disk": [],
+            "disk_batch_dirs_not_in_log": [],
+        },
+        "error": None,
+    }
+
+    # A) 导入报告仍标 landed，但 ods_load_log 已无该会话（dry-run）
+    try:
+        from src.services.import_report import reconcile_import_reports_with_ods
+
+        rec = reconcile_import_reports_with_ods(conn, heal=False)
+        if not rec.get("ok"):
+            hints["ok"] = False
+            hints["error"] = rec.get("error")
+        else:
+            dry = [x for x in (rec.get("healed") or []) if isinstance(x, dict)]
+            hints["report_landed_missing_log"] = len(dry)
+            samples: list[dict[str, Any]] = []
+            for x in dry[:lim]:
+                samples.append(
+                    {
+                        "batch_id": str(x.get("import_batch_id") or ""),
+                        "session_id": str(x.get("import_session_id") or ""),
+                    }
+                )
+            hints["samples"]["report_landed_missing_log"] = samples
+    except Exception as exc:
+        hints["ok"] = False
+        hints["error"] = {
+            "message": "导入台账对账失败",
+            "exception_type": type(exc).__name__,
+            "detail": str(exc),
+        }
+
+    # B) 日志登记了 Parquet 路径，但磁盘上该文件均不存在
+    missing_samples: list[dict[str, Any]] = []
+    missing_count = 0
+    for s in sessions:
+        paths = s.get("_paths") if isinstance(s.get("_paths"), list) else []
+        if not paths:
+            continue
+        existing = 0
+        for p in paths:
+            try:
+                if Path(str(p)).is_file():
+                    existing += 1
+                    break
+            except Exception:
+                continue
+        if existing > 0:
+            continue
+        missing_count += 1
+        if len(missing_samples) < lim:
+            missing_samples.append(
+                {
+                    "batch_id": str(s.get("batch_id") or ""),
+                    "session_id": str(s.get("session_id") or ""),
+                    "parquet_path_count": int(s.get("parquet_path_count") or 0),
+                }
+            )
+    hints["log_paths_missing_on_disk"] = missing_count
+    hints["samples"]["log_paths_missing_on_disk"] = missing_samples
+
+    # C) 磁盘有「批次=」目录，但不在本页扫描到的 load_log 批次集合中
+    log_batches = {str(s.get("batch_id") or "") for s in sessions if s.get("batch_id")}
+    orphan: list[str] = []
+    for bid in sorted(str(k) for k in (storage_by_batch or {}).keys()):
+        if bid and bid not in log_batches:
+            orphan.append(bid)
+    hints["disk_batch_dirs_not_in_log"] = len(orphan)
+    hints["samples"]["disk_batch_dirs_not_in_log"] = [
+        {"batch_id": b, "ods_dir": ods_dir} for b in orphan[:lim]
+    ]
+    return hints
+
+
+def _session_rows_written_ods(
+    *,
+    detail_json: Any,
+    total_rows: int,
+    parquet_path_count: int,
+) -> int:
+    """
+    会话写出行：优先汇总 detail_json 文件日志的 rows_written_ods
+    （跳过重复时为 0，与读入行 total_rows/rows_loaded 区分）。
+    旧日志无该字段时：有 Parquet 产物则回退为 total_rows，否则为 0。
+    """
+    try:
+        raw = detail_json
+        if raw is None:
+            detail: Any = []
+        elif isinstance(raw, (dict, list)):
+            detail = raw
+        else:
+            detail = json.loads(str(raw))
+    except Exception:
+        detail = None
+
+    file_logs: list[Any] = []
+    if isinstance(detail, list):
+        file_logs = detail
+    elif isinstance(detail, dict):
+        files_raw = detail.get("file_logs")
+        if isinstance(files_raw, list):
+            file_logs = files_raw
+
+    saw_written_field = False
+    written = 0
+    for item in file_logs:
+        if not isinstance(item, dict) or "rows_written_ods" not in item:
+            continue
+        saw_written_field = True
+        try:
+            written += int(item.get("rows_written_ods") or 0)
+        except Exception:
+            pass
+    if saw_written_field:
+        return max(0, written)
+    if parquet_path_count > 0:
+        return max(0, int(total_rows or 0))
+    return 0
+
+
+def list_ods_inventory_overview(conn: Any, *, limit: int = 500) -> dict[str, Any]:
+    """
+    ODS 库存总览（只读）：跨批次聚合 KPI、按表类型分布、按会话摘要（并保留批次聚合）。
+    读入行 = ods_load_log.total_rows（Excel 解析行）；写出行 = detail 内 rows_written_ods 汇总。
+    表类型分布以 parquet 路径分区为准（不读 Parquet 本体）。
+    """
+    lim = max(1, min(int(limit), 2000))
+    ods_dir = _effective_ods_dir()
+    try:
+        df = conn.execute(
+            f"""
+            SELECT import_batch_id, import_session_id, load_time,
+                   file_count, total_rows, success_count, fail_count, warn_count,
+                   parquet_paths, detail_json
+            FROM ods_load_log
+            ORDER BY load_time DESC
+            LIMIT {lim}
+            """
+        ).fetchdf()
+    except Exception as exc:
+        return {
+            "ok": False,
+            "ods_dir_hint": ods_dir,
+            "error": {
+                "message": "查询 ods_load_log 失败",
+                "exception_type": type(exc).__name__,
+                "detail": str(exc),
+            },
+        }
+
+    import pandas as pd
+
+    sessions: list[dict[str, Any]] = []
+    # table_type -> stats
+    by_tt: dict[str, dict[str, Any]] = {}
+    # batch_id -> stats
+    by_batch: dict[str, dict[str, Any]] = {}
+
+    scanned = 0
+    for _, r in df.iterrows():
+        scanned += 1
+        bid = str(r.get("import_batch_id") or "").strip()
+        sid = str(r.get("import_session_id") or "").strip()
+        if not bid:
+            continue
+        raw_paths = r.get("parquet_paths")
+        paths = _parse_parquet_paths(
+            str(raw_paths) if raw_paths is not None and not pd.isna(raw_paths) else None
+        )
+        lt = r.get("load_time")
+        if lt is not None and hasattr(lt, "isoformat"):
+            load_iso = lt.isoformat()
+        else:
+            load_iso = str(lt or "")
+        total_rows = int(r.get("total_rows") or 0)
+        file_count = int(r.get("file_count") or 0)
+        success_count = int(r.get("success_count") or 0)
+        fail_count = int(r.get("fail_count") or 0)
+        warn_count = int(r.get("warn_count") or 0)
+        raw_detail = r.get("detail_json")
+        if raw_detail is not None and pd.isna(raw_detail):
+            raw_detail = None
+        rows_written = _session_rows_written_ods(
+            detail_json=raw_detail,
+            total_rows=total_rows,
+            parquet_path_count=len(paths),
+        )
+
+        tt_set: set[str] = set()
+        paths_by_tt: dict[str, int] = {}
+        for p in paths:
+            tt = _table_type_from_parquet_path(p)
+            if not tt:
+                continue
+            tt_set.add(tt)
+            paths_by_tt[tt] = int(paths_by_tt.get(tt) or 0) + 1
+            st = by_tt.get(tt)
+            if st is None:
+                st = {
+                    "table_type": tt,
+                    "parquet_path_count": 0,
+                    "batch_ids": set(),
+                    "session_keys": set(),
+                }
+                by_tt[tt] = st
+            st["parquet_path_count"] += 1
+            st["batch_ids"].add(bid)
+            st["session_keys"].add(f"{bid}::{sid}")
+
+        sessions.append(
+            {
+                "batch_id": bid,
+                "session_id": sid,
+                "load_time": load_iso,
+                "file_count": file_count,
+                "total_rows": total_rows,
+                "rows_written": rows_written,
+                "success_count": success_count,
+                "fail_count": fail_count,
+                "warn_count": warn_count,
+                "parquet_path_count": len(paths),
+                "paths_by_table_type": paths_by_tt,
+                "table_types": sorted(tt_set),
+                "_paths": paths,
+            }
+        )
+
+        b = by_batch.get(bid)
+        if b is None:
+            b = {
+                "batch_id": bid,
+                "session_count": 0,
+                "file_count": 0,
+                "total_rows": 0,
+                "rows_written": 0,
+                "success_count": 0,
+                "fail_count": 0,
+                "warn_count": 0,
+                "parquet_path_count": 0,
+                "table_types": set(),
+                "latest_load_time": load_iso,
+                "latest_session_id": sid,
+                "sessions_with_parquet": 0,
+            }
+            by_batch[bid] = b
+        b["session_count"] += 1
+        b["file_count"] += file_count
+        b["total_rows"] += total_rows
+        b["rows_written"] += rows_written
+        b["success_count"] += success_count
+        b["fail_count"] += fail_count
+        b["warn_count"] += warn_count
+        b["parquet_path_count"] += len(paths)
+        b["table_types"].update(tt_set)
+        if len(paths) > 0:
+            b["sessions_with_parquet"] += 1
+        # load_time DESC 查询：首次见到该 batch 即为最新会话
+        if not b.get("_seen"):
+            b["latest_load_time"] = load_iso
+            b["latest_session_id"] = sid
+            b["_seen"] = True
+
+    used_titles: set[str] = set()
+    table_types_out: list[dict[str, Any]] = []
+    for table_type in _ordered_table_types_present({k: [None] for k in by_tt.keys()}):
+        st = by_tt[table_type]
+        title = _tab_title_for_table_type(table_type, used_titles)
+        table_types_out.append(
+            {
+                "table_type": table_type,
+                "title": title,
+                "parquet_path_count": int(st["parquet_path_count"]),
+                "batch_count": len(st["batch_ids"]),
+                "session_count": len(st["session_keys"]),
+            }
+        )
+
+    batches_out: list[dict[str, Any]] = []
+    for bid, b in by_batch.items():
+        batches_out.append(
+            {
+                "batch_id": bid,
+                "session_count": int(b["session_count"]),
+                "sessions_with_parquet": int(b["sessions_with_parquet"]),
+                "file_count": int(b["file_count"]),
+                "total_rows": int(b["total_rows"]),
+                "rows_written": int(b["rows_written"]),
+                "success_count": int(b["success_count"]),
+                "fail_count": int(b["fail_count"]),
+                "warn_count": int(b["warn_count"]),
+                "parquet_path_count": int(b["parquet_path_count"]),
+                "table_type_count": len(b["table_types"]),
+                "table_types": sorted(b["table_types"]),
+                "latest_load_time": str(b.get("latest_load_time") or ""),
+                "latest_session_id": str(b.get("latest_session_id") or ""),
+                "disk_parquet_count": 0,
+                "disk_bytes": 0,
+            }
+        )
+    batches_out.sort(key=lambda x: str(x.get("latest_load_time") or ""), reverse=True)
+
+    storage = _scan_ods_storage(ods_dir)
+    by_disk = storage.get("by_batch") if isinstance(storage.get("by_batch"), dict) else {}
+    for row in batches_out:
+        st = by_disk.get(str(row.get("batch_id") or ""))
+        if isinstance(st, dict):
+            row["disk_parquet_count"] = int(st.get("parquet_file_count") or 0)
+            row["disk_bytes"] = int(st.get("total_bytes") or 0)
+
+    reconcile = _build_reconcile_hints(
+        sessions=sessions,
+        storage_by_batch=by_disk,
+        ods_dir=ods_dir,
+        conn=conn,
+    )
+
+    sessions_out: list[dict[str, Any]] = []
+    for s in sessions:
+        tt_list = list(s.get("table_types") or [])
+        raw_by_tt = s.get("paths_by_table_type")
+        by_tt_out: dict[str, int] = {}
+        if isinstance(raw_by_tt, dict):
+            for k, v in raw_by_tt.items():
+                kk = str(k or "").strip()
+                if not kk:
+                    continue
+                try:
+                    by_tt_out[kk] = int(v or 0)
+                except Exception:
+                    by_tt_out[kk] = 0
+        sessions_out.append(
+            {
+                "batch_id": str(s.get("batch_id") or ""),
+                "session_id": str(s.get("session_id") or ""),
+                "load_time": str(s.get("load_time") or ""),
+                "file_count": int(s.get("file_count") or 0),
+                "total_rows": int(s.get("total_rows") or 0),
+                "rows_written": int(s.get("rows_written") or 0),
+                "success_count": int(s.get("success_count") or 0),
+                "fail_count": int(s.get("fail_count") or 0),
+                "warn_count": int(s.get("warn_count") or 0),
+                "parquet_path_count": int(s.get("parquet_path_count") or 0),
+                "paths_by_table_type": by_tt_out,
+                "table_type_count": len(tt_list),
+                "table_types": tt_list,
+            }
+        )
+    sessions_out.sort(key=lambda x: str(x.get("load_time") or ""), reverse=True)
+
+    with_pq = sum(1 for s in sessions if int(s.get("parquet_path_count") or 0) > 0)
+    kpi = {
+        "batch_count": len(by_batch),
+        "session_count": len(sessions),
+        "sessions_with_parquet": with_pq,
+        "table_type_count": len(by_tt),
+        "total_rows": sum(int(s.get("total_rows") or 0) for s in sessions),
+        "rows_written": sum(int(s.get("rows_written") or 0) for s in sessions),
+        "parquet_path_count": sum(int(s.get("parquet_path_count") or 0) for s in sessions),
+        "file_count": sum(int(s.get("file_count") or 0) for s in sessions),
+        "disk_bytes": int(storage.get("total_bytes") or 0),
+        "disk_parquet_count": int(storage.get("parquet_file_count") or 0),
+        "disk_batch_dir_count": int(storage.get("batch_dir_count") or 0),
+        "latest_load_time": sessions[0]["load_time"] if sessions else "",
+        "scanned_sessions": scanned,
+        "scan_limit": lim,
+        "truncated": scanned >= lim,
+    }
+
+    return {
+        "ok": True,
+        "ods_dir_hint": ods_dir,
+        "kpi": kpi,
+        "table_types": table_types_out,
+        "sessions": sessions_out,
+        "batches": batches_out,
+        "storage": {
+            "ods_dir": storage.get("ods_dir") or ods_dir,
+            "exists": bool(storage.get("exists")),
+            "batch_dir_count": int(storage.get("batch_dir_count") or 0),
+            "parquet_file_count": int(storage.get("parquet_file_count") or 0),
+            "total_bytes": int(storage.get("total_bytes") or 0),
+            "total_bytes_label": _format_bytes(int(storage.get("total_bytes") or 0)),
+            "manifest_file_count": int(storage.get("manifest_file_count") or 0),
+            "truncated": bool(storage.get("truncated")),
+            "error": storage.get("error"),
+        },
+        "reconcile": reconcile,
+    }
+
+
 def load_ods_import_session_summary(
     conn: Any,
     *,
@@ -1391,6 +1911,12 @@ def delete_ods_import_session(conn: Any, *, batch_id: str, session_id: str) -> d
         ).fetchone()
         if left and int(left[0] or 0) == 0:
             conn.execute("DELETE FROM ods_batch_state WHERE import_batch_id = ?", [b])
+        try:
+            from src.services.ods_overwrite import clear_fingerprints_for_session
+
+            clear_fingerprints_for_session(conn, batch_id=b, session_id=s)
+        except Exception:
+            pass
     except Exception as exc:
         return {
             "ok": False,
@@ -1401,6 +1927,22 @@ def delete_ods_import_session(conn: Any, *, batch_id: str, session_id: str) -> d
             },
         }
 
+    import_report_mark: dict[str, Any] | None = None
+    try:
+        from src.services.import_report import mark_import_reports_ods_deleted
+
+        import_report_mark = mark_import_reports_ods_deleted(
+            batch_id=b,
+            session_id=s,
+            delete_scope="session",
+            reason="manual_ods_delete",
+        )
+    except Exception as exc:  # noqa: BLE001
+        import_report_mark = {
+            "ok": False,
+            "error": {"message": str(exc), "exception_type": type(exc).__name__},
+        }
+
     return {
         "ok": True,
         "scope": "session",
@@ -1409,6 +1951,7 @@ def delete_ods_import_session(conn: Any, *, batch_id: str, session_id: str) -> d
         "ods_dir": str(ods_root),
         "removed_paths": removed_paths,
         "skipped_paths": skipped_paths,
+        "import_report_mark": import_report_mark,
     }
 
 
@@ -1469,6 +2012,12 @@ def delete_ods_import_batch(conn: Any, *, batch_id: str) -> dict[str, Any]:
     try:
         conn.execute("DELETE FROM ods_load_log WHERE import_batch_id = ?", [b])
         conn.execute("DELETE FROM ods_batch_state WHERE import_batch_id = ?", [b])
+        try:
+            from src.services.ods_overwrite import clear_fingerprints_for_batch
+
+            clear_fingerprints_for_batch(conn, batch_id=b)
+        except Exception:
+            pass
     except Exception as exc:
         return {
             "ok": False,
@@ -1479,10 +2028,27 @@ def delete_ods_import_batch(conn: Any, *, batch_id: str) -> dict[str, Any]:
             },
         }
 
+    import_report_mark: dict[str, Any] | None = None
+    try:
+        from src.services.import_report import mark_import_reports_ods_deleted
+
+        import_report_mark = mark_import_reports_ods_deleted(
+            batch_id=b,
+            session_id=None,
+            delete_scope="batch",
+            reason="manual_ods_delete",
+        )
+    except Exception as exc:  # noqa: BLE001
+        import_report_mark = {
+            "ok": False,
+            "error": {"message": str(exc), "exception_type": type(exc).__name__},
+        }
+
     return {
         "ok": True,
         "scope": "batch",
         "batch_id": b,
         "ods_dir": str(ods_root),
         "removed_paths": removed_paths,
+        "import_report_mark": import_report_mark,
     }

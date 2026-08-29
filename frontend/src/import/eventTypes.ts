@@ -1,6 +1,24 @@
 export type ImportFailPolicy = 'stop' | 'skip'
 
-export type ImportStage = 'read_excel' | 'format_check' | 'write_ods'
+export type ImportStage =
+  | 'read_excel'
+  | 'column_preflight'
+  | 'format_check'
+  | 'write_ods'
+
+/** 阶段进度 / 保活（服务端限流 emit） */
+export type ImportProgressPayload = {
+  file_key?: string
+  file_name?: string
+  sheet?: string
+  stage?: ImportStage | string
+  message?: string
+  rows_processed?: number
+  rows_total?: number
+  rows_written?: number
+  files_done?: number
+  files_total?: number
+}
 
 /** 行级拒收样本（与后端 ODS 日志字段对齐） */
 export type RejectRowSample = {
@@ -56,12 +74,17 @@ export type ImportEvent =
         file_key: string
         file_name: string
         sheet: string
-        stage: ImportStage
+        stage: ImportStage | string
         state: 'running' | 'pass' | 'fail' | 'ok'
         message?: string
         exception_type?: string
+        rows_processed?: number
+        rows_total?: number
+        rows_written?: number
       }
     })
+  | (ImportEventBase & { type: 'import_heartbeat'; payload: ImportProgressPayload })
+  | (ImportEventBase & { type: 'import_progress'; payload: ImportProgressPayload })
   | (ImportEventBase & {
       type: 'file_result'
       payload: {
@@ -113,6 +136,18 @@ export type ImportEvent =
         stat_years_built?: number[]
         enterprise_year_rel_rebuild?: Record<string, unknown>
         error?: { message?: string }
+      }
+    })
+  | (ImportEventBase & {
+      type: 'import_report_written'
+      payload: {
+        ok: boolean
+        import_batch_id?: string
+        import_session_id?: string
+        json_path?: string
+        md_path?: string
+        relative_json?: string
+        error?: { message?: string; exception_type?: string }
       }
     })
 

@@ -1,4 +1,4 @@
-import type { PickedExcel } from '../components/UploadZone'
+import { queueExcelName, queueExcelSize, type PickedExcel } from '../components/UploadZone'
 
 /**
  * Office 在文档打开时生成的锁/占位文件（常见 `~$工作簿.xlsx`）。
@@ -13,11 +13,14 @@ export function isOfficeExcelLockFileName(fileName: string): boolean {
 }
 
 export function filterOutOfficeLockFiles(items: PickedExcel[]): PickedExcel[] {
-  return items.filter((p) => !isOfficeExcelLockFileName(p.file.name))
+  return items.filter((p) => !isOfficeExcelLockFileName(queueExcelName(p)))
 }
 
 export function queueRowKey(row: PickedExcel): string {
+  const abs = (row.absolutePath ?? '').trim()
+  if (abs) return `path|${abs}|${queueExcelSize(row)}`
   const f = row.file
+  if (!f) return `empty|${row.pathLabel ?? ''}|${queueExcelName(row)}`
   return `${row.pathLabel ?? ''}|${f.name}|${f.size}|${f.lastModified}`
 }
 

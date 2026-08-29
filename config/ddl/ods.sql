@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS ods_batch_state (
 
 -- -----------------------------------------------------------------------------
 -- ods_file_fingerprint：源文件内容哈希（file_hash）维度的导入履历
--- 用途：重复文件软拦截；记录首次成功导入的 batch/session，供审计判断「是否同文件多次入湖」
+-- 用途：重复文件软拦截；记录首次/最近一次成功导入的 batch/session 与落地路径
+-- 同文件覆盖（force_reimport）以 last_* + last_parquet_paths 为当前归属，先删旧再认新
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS ods_file_fingerprint (
     file_hash                    VARCHAR NOT NULL PRIMARY KEY,
@@ -32,7 +33,12 @@ CREATE TABLE IF NOT EXISTS ods_file_fingerprint (
     first_success_import_session_id  TEXT,
     last_status                 VARCHAR,
     last_seen_at               TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at                 TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    updated_at                 TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    -- 当前有效归属（覆盖后指向新会话；删除落地时同步清理，避免「跳过重复但无 parquet」）
+    last_success_import_batch_id     TEXT,
+    last_success_import_session_id   TEXT,
+    last_parquet_paths               TEXT,  -- JSON list：当前有效 ODS parquet 路径
+    last_raw_parquet_paths           TEXT   -- JSON list：当前有效 raw parquet 路径（若开启）
 );
 
 -- -----------------------------------------------------------------------------

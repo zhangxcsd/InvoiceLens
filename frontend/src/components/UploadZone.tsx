@@ -3,10 +3,42 @@ import { zhCN } from '../copy/zh-CN'
 import { UploadIcon } from '../design/icons'
 import { isOfficeExcelLockFileName } from '../import/importQueueUtils'
 
-/** 浏览器内可展示的「路径」多为相对所选文件夹的路径，一般不是完整盘符路径 */
+/**
+ * 导入/格式检测队列项。
+ * - 浏览器选文件：有 `file`（pathLabel 多为相对所选文件夹的路径）
+ * - 本机路径直读：有 `absolutePath`（本地 API 按盘符路径读盘，不上传副本）
+ */
 export type PickedExcel = {
-  file: File
+  file?: File
+  absolutePath?: string
   pathLabel?: string
+  /** 路径直读模式下的文件大小（字节） */
+  sizeBytes?: number
+}
+
+export function queueExcelName(row: PickedExcel): string {
+  if (row.file?.name) return row.file.name
+  const ap = (row.absolutePath ?? '').trim()
+  if (ap) {
+    const parts = ap.replace(/\\/g, '/').split('/').filter(Boolean)
+    return parts[parts.length - 1] || ap
+  }
+  const pl = (row.pathLabel ?? '').trim()
+  if (pl) {
+    const parts = pl.replace(/\\/g, '/').split('/').filter(Boolean)
+    return parts[parts.length - 1] || pl
+  }
+  return ''
+}
+
+export function queueExcelSize(row: PickedExcel): number {
+  if (row.file) return row.file.size
+  return typeof row.sizeBytes === 'number' && Number.isFinite(row.sizeBytes) ? row.sizeBytes : 0
+}
+
+/** 队列是否全部为本机绝对路径直读（无浏览器 File 上传） */
+export function isPathDirectQueue(queue: PickedExcel[]): boolean {
+  return queue.length > 0 && queue.every((r) => Boolean((r.absolutePath ?? '').trim()))
 }
 
 export type UploadZoneProps = {
@@ -14,6 +46,8 @@ export type UploadZoneProps = {
   multiple?: boolean
   helperText?: string
   onFiles: (files: PickedExcel[]) => void
+  /** 选择/拖入文件夹后的状态提示（扫描中、已纳入数量等） */
+  onFolderStatus?: (message: string | null) => void
 }
 
 function isExcelFile(file: File): boolean {
@@ -48,6 +82,16 @@ function filePathLabel(file: File): string | undefined {
   const p = (file as File & { path?: string }).path
   if (typeof p === 'string' && p.length > 0) return p
   return undefined
+}
+
+export function folderRootFromPicked(files: PickedExcel[]): string | null {
+  for (const row of files) {
+    const rel = (row.pathLabel ?? '').trim().replace(/\\/g, '/')
+    if (!rel) continue
+    const parts = rel.split('/').filter(Boolean)
+    if (parts.length >= 2) return parts[0] ?? null
+  }
+  return null
 }
 
 /** 拖放时同时支持文件与文件夹（Chromium / Edge 等 webkitGetAsEntry） */
@@ -126,7 +170,7 @@ async function collectFilesFromDataTransfer(dt: DataTransfer): Promise<PickedExc
 }
 
 export function UploadZone(props: UploadZoneProps) {
-  const { accept = '.xlsx,.xls', multiple = true, helperText, onFiles } = props
+  const { accept = '.xlsx,.xls', multiple = true, helperText, onFiles, onFolderStatus } = props
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const folderInputRef = useRef<HTMLInputElement | null>(null)
   const [isDragging, setDragging] = useState(false)
@@ -137,15 +181,34 @@ export function UploadZone(props: UploadZoneProps) {
   }, [isDragging])
 
   const emitExcelFiles = useCallback(
-    (fileList: FileList | null) => {
-      if (!fileList) return
-      const picked: PickedExcel[] = Array.from(fileList)
-        .filter(isExcelFile)
-        .map((file) => ({ file, pathLabel: filePathLabel(file) }))
+    (fileList: FileList | null, opts?: { fromFolder?: boolean }) => {
+      const fromFolder = Boolean(opts?.fromFolder)
+      if (!fileList) {
+        if (fromFolder) onFolderStatus?.(null)
+        return
+      }
+      const allLabeled = Array.from(fileList).map((file) => ({
+        file,
+        pathLabel: filePathLabel(file),
+      }))
+      const picked = allLabeled.filter(({ file }) => isExcelFile(file))
+      if (fromFolder) {
+        const root = folderRootFromPicked(picked) || folderRootFromPicked(allLabeled)
+        const folder = root || zhCN.uploadZone.pickFolder
+        if (picked.length === 0) {
+          onFolderStatus?.(zhCN.uploadZone.folderPickedEmpty.replace('{folder}', folder))
+        } else {
+          onFolderStatus?.(
+            zhCN.uploadZone.folderPicked.replace('{folder}', folder).replace('{count}', String(picked.length)),
+          )
+          onFiles(picked)
+        }
+        return
+      }
       if (picked.length === 0) return
       onFiles(picked)
     },
-    [onFiles],
+    [onFiles, onFolderStatus],
   )
 
   const pickFiles = useCallback(() => {
@@ -153,22 +216,38 @@ export function UploadZone(props: UploadZoneProps) {
   }, [])
 
   const pickFolder = useCallback(() => {
+    onFolderStatus?.(zhCN.uploadZone.folderScanning)
     folderInputRef.current?.click()
-  }, [])
+  }, [onFolderStatus])
 
   const onDrop = useCallback(
     async (e: React.DragEvent) => {
       e.preventDefault()
       e.stopPropagation()
       setDragging(false)
+      onFolderStatus?.(zhCN.uploadZone.folderScanning)
       try {
         const files = await collectFilesFromDataTransfer(e.dataTransfer)
-        if (files.length > 0) onFiles(files)
+        if (files.length > 0) {
+          const root = folderRootFromPicked(files)
+          if (root) {
+            onFolderStatus?.(
+              zhCN.uploadZone.folderPicked.replace('{folder}', root).replace('{count}', String(files.length)),
+            )
+          } else {
+            onFolderStatus?.(null)
+          }
+          onFiles(files)
+        } else {
+          onFolderStatus?.(null)
+          emitExcelFiles(e.dataTransfer.files, { fromFolder: false })
+        }
       } catch {
-        emitExcelFiles(e.dataTransfer.files)
+        onFolderStatus?.(null)
+        emitExcelFiles(e.dataTransfer.files, { fromFolder: false })
       }
     },
-    [emitExcelFiles, onFiles],
+    [emitExcelFiles, onFiles, onFolderStatus],
   )
 
   return (
@@ -248,7 +327,7 @@ export function UploadZone(props: UploadZoneProps) {
         multiple={multiple}
         className="hidden"
         onChange={(e) => {
-          emitExcelFiles(e.target.files)
+          emitExcelFiles(e.target.files, { fromFolder: false })
           e.target.value = ''
         }}
       />
@@ -259,7 +338,7 @@ export function UploadZone(props: UploadZoneProps) {
         className="hidden"
         {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
         onChange={(e) => {
-          emitExcelFiles(e.target.files)
+          emitExcelFiles(e.target.files, { fromFolder: true })
           e.target.value = ''
         }}
       />

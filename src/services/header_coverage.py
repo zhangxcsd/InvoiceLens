@@ -20,17 +20,34 @@ def _norm(s: Any) -> str:
     return normalize_header_key(s)
 
 
-def _detect_header_row(ws: Any, *, max_scan_rows: int = 12, min_nonempty: int = 5) -> list[str] | None:
-    max_r = min(max_scan_rows, int(ws.max_row or 0))
-    max_c = int(ws.max_column or 0)
-    if max_r <= 0 or max_c <= 0:
-        return None
+def _detect_header_row(
+    ws: Any,
+    *,
+    max_scan_rows: int = 12,
+    min_nonempty: int = 5,
+    max_scan_cols: int = 128,
+) -> list[str] | None:
+    """
+    扫描前若干行找最像表头的一行。
+
+    read_only 工作表上 max_row/max_column 常不可靠（大文件/部分导出为 1×1），
+    必须用 iter_rows 流式只读前 N 行，避免整表加载与误判「无法读取」。
+    """
     best: tuple[int, list[str]] | None = None
-    for r in range(1, max_r + 1):
+    try:
+        row_iter = ws.iter_rows(max_row=max_scan_rows, max_col=max_scan_cols, values_only=True)
+    except TypeError:
+        try:
+            row_iter = ws.iter_rows(max_row=max_scan_rows, values_only=True)
+        except Exception:
+            return None
+    except Exception:
+        return None
+
+    for row in row_iter:
         texts: list[str] = []
         nonempty = 0
-        for c in range(1, max_c + 1):
-            v = ws.cell(row=r, column=c).value
+        for v in row:
             t = "" if v is None else str(v).strip()
             texts.append(t)
             if t:

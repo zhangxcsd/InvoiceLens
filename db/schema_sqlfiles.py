@@ -263,6 +263,29 @@ def migrate_legacy_dwd_schema(conn) -> None:
         )
 
 
+def migrate_ods_file_fingerprint_last_ownership(conn) -> None:
+    """
+    为 ods_file_fingerprint 补 last_* 归属与路径列（同文件覆盖 / 删除后可再导）。
+    旧库仅有 first_* 时 CREATE TABLE IF NOT EXISTS 不会自动加列。
+    """
+    if not _table_exists(conn, "ods_file_fingerprint"):
+        return
+    alters = [
+        ("last_success_import_batch_id", "TEXT"),
+        ("last_success_import_session_id", "TEXT"),
+        ("last_parquet_paths", "TEXT"),
+        ("last_raw_parquet_paths", "TEXT"),
+    ]
+    for col, ddl in alters:
+        if _column_exists(conn, "ods_file_fingerprint", col):
+            continue
+        try:
+            conn.execute(f"ALTER TABLE ods_file_fingerprint ADD COLUMN {col} {ddl}")
+            logger.info("已迁移：ods_file_fingerprint.%s", col)
+        except Exception as exc:
+            logger.warning("迁移 ods_file_fingerprint.%s 失败: %s", col, exc)
+
+
 def migrate_ods_load_log_dwd_watermark(conn) -> None:
     """为 ods_load_log 补 DWD 处理水位列（旧库 CREATE TABLE IF NOT EXISTS 不会自动加列）。"""
     if not _table_exists(conn, "ods_load_log"):
@@ -703,6 +726,7 @@ def init_all_tables(conn, *, force: bool = False) -> dict:
 def _init_all_tables_impl(conn) -> dict:
     migrate_legacy_dwd_schema(conn)
     migrate_ods_load_log_dwd_watermark(conn)
+    migrate_ods_file_fingerprint_last_ownership(conn)
     migrate_dwd_spc_buyer_seller_columns(conn)
     migrate_dim_subject_governance_columns(conn)
     migrate_dim_subject_display_cache_columns(conn)

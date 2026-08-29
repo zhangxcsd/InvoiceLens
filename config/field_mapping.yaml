@@ -848,19 +848,7 @@ sheets:
     drawer:
       aliases: []
     remark:
-      aliases: []
-    amount:
-      label_zh: 金额
-      aliases:
-      - 金额
-    tax_amount:
-      label_zh: 税额
-      aliases:
-      - 税额
-    total_amount:
-      label_zh: 价税合计
-      aliases:
-      - 价税合计
+      aliases: []    
     arrival_place:
       label_zh: 到达地
       aliases:

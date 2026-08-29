@@ -60,8 +60,12 @@ function formatLoadTime(iso: string): string {
   return `${y}-${mo}-${da} ${h}:${mi}`
 }
 
-function batchOptionLabel(b: PreviewBatch): string {
-  return `${b.batchId} · ${b.sessionId} · ${b.loadedAtLabel} · ${b.successFiles}/${b.totalFiles} ${t.dataPreviewUi.optionFilesOk}`
+function batchOptionLabel(b: PreviewBatch, parquetCount?: number): string {
+  const pq =
+    parquetCount != null && Number.isFinite(parquetCount)
+      ? ` · ${t.dataPreviewUi.optionParquet} ${parquetCount}`
+      : ''
+  return `${b.batchId} · ${b.sessionId} · ${b.loadedAtLabel} · ${b.successFiles}/${b.totalFiles} ${t.dataPreviewUi.optionFilesOk}${pq}`
 }
 
 export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
@@ -82,18 +86,29 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
   const [busy, setBusy] = useState(false)
   const [bootstrapDone, setBootstrapDone] = useState(false)
   const [deleteDialog, setDeleteDialog] = useState<'session' | 'batch' | null>(null)
-  const [deleteAck, setDeleteAck] = useState(false)
   const [batchConfirmInput, setBatchConfirmInput] = useState('')
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
+  /** 默认仅展示仍有 Parquet 产物的会话 */
+  const [includeEmptySessions, setIncludeEmptySessions] = useState(false)
 
   const listReqSeqRef = useRef(0)
   const listAbortRef = useRef<AbortController | null>(null)
 
+  const visibleLiveList = useMemo(() => {
+    if (includeEmptySessions) return liveList
+    return liveList.filter((m) => Number(m.parquet_path_count ?? 0) > 0)
+  }, [liveList, includeEmptySessions])
+
+  const emptySessionsHiddenCount = useMemo(() => {
+    if (includeEmptySessions) return 0
+    return liveList.filter((m) => Number(m.parquet_path_count ?? 0) <= 0).length
+  }, [liveList, includeEmptySessions])
+
   const batches: PreviewBatch[] = useMemo(() => {
     if (!bootstrapDone) return []
-    if (liveList.length === 0) return []
-    return liveList.map((m) => {
+    if (visibleLiveList.length === 0) return []
+    return visibleLiveList.map((m) => {
       const kid = odsPreviewBatchKey(m)
       const cacheKey = `${kid}::${viewMode}`
       return {
@@ -110,14 +125,20 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
         tables: liveTables[cacheKey] ?? {},
       }
     })
-  }, [bootstrapDone, liveList, liveTables, liveTabOrder, liveTabMeta, viewMode])
+  }, [bootstrapDone, visibleLiveList, liveTables, liveTabOrder, liveTabMeta, viewMode])
 
   const current = useMemo(() => batches.find((b) => b.id === selectedId) ?? null, [batches, selectedId])
 
+  const currentParquetCount = useMemo(() => {
+    if (!current) return 0
+    const m = liveList.find((x) => odsPreviewBatchKey(x) === current.id)
+    return Number(m?.parquet_path_count ?? 0)
+  }, [current, liveList])
+
   const sessionsInSameBatch = useMemo(() => {
     if (!current) return 0
-    return liveList.filter((m) => m.batch_id === current.batchId).length
-  }, [liveList, current])
+    return visibleLiveList.filter((m) => m.batch_id === current.batchId).length
+  }, [visibleLiveList, current])
 
   const visibleTabs = useMemo(() => (current ? visibleTableKeys(current) : []), [current])
 
@@ -167,14 +188,22 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
         } catch {
           // ignore
         }
+        if (targetFromUrl) {
+          const hit = rb.batches.find((m) => odsPreviewBatchKey(m) === targetFromUrl)
+          if (hit && Number(hit.parquet_path_count ?? 0) <= 0) {
+            setIncludeEmptySessions(true)
+          }
+        }
         setSelectedId((prev) => {
           const pick =
             targetFromUrl && rb.batches!.some((m) => odsPreviewBatchKey(m) === targetFromUrl)
               ? targetFromUrl
               : prev && rb.batches!.some((m) => odsPreviewBatchKey(m) === prev)
                 ? prev
-                : odsPreviewBatchKey(rb.batches![0]!)
-          return pick
+                : ''
+          if (pick) return pick
+          const withPq = rb.batches!.find((m) => Number(m.parquet_path_count ?? 0) > 0)
+          return withPq ? odsPreviewBatchKey(withPq) : odsPreviewBatchKey(rb.batches![0]!)
         })
       } else {
         setLiveList([])
@@ -194,13 +223,11 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
 
   const openDeleteSession = () => {
     setDeleteError(null)
-    setDeleteAck(false)
     setDeleteDialog('session')
   }
 
   const openDeleteBatch = () => {
     setDeleteError(null)
-    setDeleteAck(false)
     setBatchConfirmInput('')
     setDeleteDialog('batch')
   }
@@ -209,16 +236,11 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
     if (deleteBusy) return
     setDeleteDialog(null)
     setDeleteError(null)
-    setDeleteAck(false)
     setBatchConfirmInput('')
   }
 
   const runDelete = async () => {
     if (!current || !deleteDialog) return
-    if (!deleteAck) {
-      setDeleteError('请勾选确认项')
-      return
-    }
     if (deleteDialog === 'batch' && batchConfirmInput.trim() !== current.batchId.trim()) {
       setDeleteError(t.dataPreviewUi.deleteConfirmMismatch)
       return
@@ -243,7 +265,6 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
       }
       setDeleteDialog(null)
       setDeleteError(null)
-      setDeleteAck(false)
       setBatchConfirmInput('')
       await reloadFromApi()
     } finally {
@@ -254,6 +275,16 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
   useEffect(() => {
     void reloadFromApi()
   }, [reloadFromApi])
+
+  useEffect(() => {
+    if (batches.length === 0) {
+      if (selectedId) setSelectedId('')
+      return
+    }
+    if (!selectedId || !batches.some((b) => b.id === selectedId)) {
+      setSelectedId(batches[0]!.id)
+    }
+  }, [batches, selectedId])
 
   useEffect(() => {
     return () => {
@@ -515,14 +546,33 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
             </p>
           ) : null}
         </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void reloadFromApi()}
-          className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent disabled:opacity-50"
-        >
-          {busy ? t.dataPreviewUi.refreshing : t.dataPreviewUi.refresh}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <label
+            className="inline-flex cursor-pointer items-center gap-1.5 text-il-meta text-text-3"
+            title={t.dataPreviewUi.includeEmptySessionsHint}
+          >
+            <input
+              type="checkbox"
+              checked={includeEmptySessions}
+              onChange={(e) => setIncludeEmptySessions(e.target.checked)}
+              className="rounded border-border"
+            />
+            <span>
+              {t.dataPreviewUi.includeEmptySessions}
+              {!includeEmptySessions && emptySessionsHiddenCount > 0
+                ? t.dataPreviewUi.hiddenEmptyHint.replace('{n}', String(emptySessionsHiddenCount))
+                : ''}
+            </span>
+          </label>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void reloadFromApi()}
+            className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent disabled:opacity-50"
+          >
+            {busy ? t.dataPreviewUi.refreshing : t.dataPreviewUi.refresh}
+          </button>
+        </div>
       </div>
 
       {!current ? (
@@ -538,8 +588,21 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
               ? t.dataPreviewUi.apiListEmptyHint
               : previewListError
                 ? t.dataPreviewUi.emptyBodyAfterError
-                : t.dataPreviewUi.emptyBody}
+                : liveList.length > 0 && visibleLiveList.length === 0
+                  ? t.dataPreviewUi.emptyFilteredBody
+                  : t.dataPreviewUi.emptyBody}
           </p>
+          {liveList.length > 0 && visibleLiveList.length === 0 && !includeEmptySessions ? (
+            <label className="mb-4 inline-flex cursor-pointer items-center gap-2 text-il-meta text-text-2">
+              <input
+                type="checkbox"
+                checked={includeEmptySessions}
+                onChange={(e) => setIncludeEmptySessions(e.target.checked)}
+                className="rounded border-border"
+              />
+              <span>{t.dataPreviewUi.includeEmptySessions}</span>
+            </label>
+          ) : null}
           <button
             type="button"
             onClick={() => props.onNav('import_wizard_upload')}
@@ -560,11 +623,14 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
                   disabled={busy || deleteBusy}
                   className="box-border w-full max-w-full rounded-[7px] border-2 border-accent/65 bg-[#eef6ff] px-2 py-2 font-mono text-[12px] font-semibold text-text outline-none ring-2 ring-accent/20 focus:border-accent focus:bg-white focus:ring-accent/35 disabled:opacity-60"
                 >
-                  {batches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {batchOptionLabel(b)}
-                    </option>
-                  ))}
+                  {batches.map((b) => {
+                    const meta = liveList.find((m) => odsPreviewBatchKey(m) === b.id)
+                    return (
+                      <option key={b.id} value={b.id}>
+                        {batchOptionLabel(b, Number(meta?.parquet_path_count ?? 0))}
+                      </option>
+                    )
+                  })}
                 </select>
               </label>
               <div className="flex shrink-0 flex-wrap gap-2 lg:justify-end">
@@ -622,8 +688,15 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
               </div>
             </div>
             <div className="rounded-[8px] border border-border-light bg-white px-2.5 py-2.5">
-              <div className="text-il-meta text-text-3">{t.dataPreviewUi.kpiAttachments}</div>
-              <div className="mt-0.5 text-[13px] font-semibold text-text-2">{current.attachmentCount}</div>
+              <div className="text-il-meta text-text-3">{t.dataPreviewUi.kpiParquet}</div>
+              <div
+                className={[
+                  'mt-0.5 text-[13px] font-semibold',
+                  currentParquetCount > 0 ? 'text-text-2' : 'text-text-3',
+                ].join(' ')}
+              >
+                {currentParquetCount}
+              </div>
             </div>
             <div className="rounded-[8px] border border-border-light bg-white px-3 py-2.5">
               <div className="text-il-meta text-text-3">{t.dataPreviewUi.kpiSource}</div>
@@ -837,6 +910,13 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
             </button>
             <button
               type="button"
+              onClick={() => props.onNav('import_wizard_history')}
+              className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
+            >
+              {t.dataPreviewUi.linkLedger}
+            </button>
+            <button
+              type="button"
               onClick={() => props.onNav('import_history')}
               className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
             >
@@ -867,7 +947,7 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
                     : t.dataPreviewUi.deleteDialogBatchBody}
                 </p>
                 {deleteDialog === 'batch' ? (
-                  <label className="mb-3 block">
+                  <label className="mb-4 block">
                     <span className="mb-1 block text-il-label font-medium text-text-2">
                       {t.dataPreviewUi.deleteConfirmInputLabel}
                     </span>
@@ -881,15 +961,6 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
                     />
                   </label>
                 ) : null}
-                <label className="mb-4 flex cursor-pointer items-start gap-2 text-il-meta text-text-2">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={deleteAck}
-                    onChange={(e) => setDeleteAck(e.target.checked)}
-                  />
-                  <span>{t.dataPreviewUi.deleteAckCheckbox}</span>
-                </label>
                 {deleteError ? (
                   <p className="mb-3 rounded-[6px] border border-danger/30 bg-[#fff5f5] px-2.5 py-2 text-il-meta text-danger">
                     {t.dataPreviewUi.deleteErrorPrefix}：{deleteError}

@@ -76,6 +76,51 @@ def _normalize_non_negative_int(value: Any, default: int = 0) -> int:
     return n if n >= 0 else default
 
 
+def _export_invoices_kwargs_from_qs(qs: dict[str, list[str]]) -> dict[str, Any]:
+    """解析 /api/export/invoices* 的 querystring 参数。"""
+
+    def _one(key: str) -> str | None:
+        return (qs.get(key, [""])[0] or "").strip() or None
+
+    entity_ids_raw = _one("entity_ids")
+    return {
+        "stat_year": _one("stat_year"),
+        "entity_id": _one("entity_id"),
+        "seller_tax_no": _one("seller_tax_no"),
+        "date_from": _one("date_from"),
+        "date_to": _one("date_to"),
+        "fpzt": _one("fpzt"),
+        "fmt": (_one("format") or "csv"),
+        "roster_year": _one("roster_year"),
+        "group_id": _one("group_id"),
+        "member_mode": _one("member_mode"),
+        "entity_ids": entity_ids_raw,
+        "party_side": _one("party_side"),
+        "invoice_stat_year": _one("invoice_stat_year"),
+    }
+
+
+def _export_invoices_kwargs_from_body(body: dict[str, Any]) -> dict[str, Any]:
+    """解析 POST /api/export/invoices JSON 体。"""
+    entity_ids = body.get("entity_ids") if "entity_ids" in body else body.get("entityIds")
+    return {
+        "stat_year": str(body.get("stat_year") or "").strip() or None,
+        "entity_id": str(body.get("entity_id") or body.get("entityId") or "").strip() or None,
+        "seller_tax_no": str(body.get("seller_tax_no") or body.get("sellerTaxNo") or "").strip() or None,
+        "date_from": str(body.get("date_from") or body.get("dateFrom") or "").strip() or None,
+        "date_to": str(body.get("date_to") or body.get("dateTo") or "").strip() or None,
+        "fpzt": str(body.get("fpzt") or body.get("invoice_status") or "").strip() or None,
+        "fmt": str(body.get("format") or "csv").strip(),
+        "roster_year": str(body.get("roster_year") or body.get("rosterYear") or "").strip() or None,
+        "group_id": str(body.get("group_id") or body.get("groupId") or "").strip() or None,
+        "member_mode": str(body.get("member_mode") or body.get("memberMode") or "").strip() or None,
+        "entity_ids": entity_ids,
+        "party_side": str(body.get("party_side") or body.get("partySide") or "").strip() or None,
+        "invoice_stat_year": str(body.get("invoice_stat_year") or body.get("invoiceStatYear") or "").strip()
+        or None,
+    }
+
+
 def _first_present(obj: dict[str, Any], *keys: str) -> Any:
     for k in keys:
         if k in obj:
@@ -1069,6 +1114,103 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200 if payload.get("ok") else 404, payload)
             return
 
+        if path in {"/api/import-reports", "/api/import-reports/list"}:
+            qs = parse_qs(parsed.query or "")
+            batch_id = (qs.get("batch_id", [""])[0] or qs.get("import_batch_id", [""])[0] or "").strip()
+            session_id = (
+                qs.get("session_id", [""])[0] or qs.get("import_session_id", [""])[0] or ""
+            ).strip()
+            want_list = (
+                path.endswith("/list")
+                or (qs.get("list", ["0"])[0] or "").strip().lower() in {"1", "true", "yes"}
+                or (not batch_id and not session_id)
+            )
+            # 台账列表：/list、?list=1，或未带 batch/session
+            if want_list:
+                try:
+                    lim = int((qs.get("limit", ["100"])[0] or "100").strip() or "100")
+                except Exception:
+                    lim = 100
+                try:
+                    from db.duckdb_conn import get_conn
+                    from src.services.import_report import (
+                        list_import_session_reports,
+                        reconcile_import_reports_with_ods,
+                    )
+
+                    # 删除 ODS 后若曾漏标台账，列表前对账回填 deleted 状态
+                    try:
+                        reconcile_import_reports_with_ods(get_conn(), heal=True)
+                    except Exception:
+                        pass
+                    payload = list_import_session_reports(limit=lim)
+                except Exception as exc:
+                    payload = {
+                        "ok": False,
+                        "items": [],
+                        "error": {
+                            "message": f"列出导入报告失败：{type(exc).__name__}: {exc}",
+                            "exception_type": type(exc).__name__,
+                        },
+                    }
+                self._send(200 if payload.get("ok") else 500, payload, cors=True)
+                return
+            if not batch_id or not session_id:
+                self._send(
+                    400,
+                    {"ok": False, "error": {"message": "缺少 batch_id 或 session_id"}},
+                    cors=True,
+                )
+                return
+            try:
+                from db.duckdb_conn import get_conn
+                from src.services.import_report import (
+                    mark_import_reports_ods_deleted,
+                    read_import_session_report,
+                )
+
+                payload = read_import_session_report(batch_id=batch_id, session_id=session_id)
+                # 详情页也对账：库中已无会话但报告未标 deleted 时即时回写
+                if payload.get("ok") and isinstance(payload.get("report"), dict):
+                    try:
+                        life = payload["report"].get("ods_lifecycle")
+                        st = (
+                            str(life.get("status") or "").strip().lower()
+                            if isinstance(life, dict)
+                            else ""
+                        )
+                        if st != "deleted":
+                            row = get_conn().execute(
+                                """
+                                SELECT 1 FROM ods_load_log
+                                WHERE import_batch_id = ? AND import_session_id = ?
+                                LIMIT 1
+                                """,
+                                [batch_id, session_id],
+                            ).fetchone()
+                            if not row:
+                                mark_import_reports_ods_deleted(
+                                    batch_id=batch_id,
+                                    session_id=session_id,
+                                    delete_scope="session",
+                                    reason="reconcile_missing_ods",
+                                )
+                                payload = read_import_session_report(
+                                    batch_id=batch_id, session_id=session_id
+                                )
+                    except Exception:
+                        pass
+            except Exception as exc:
+                payload = {
+                    "ok": False,
+                    "error": {
+                        "message": f"读取导入报告失败：{type(exc).__name__}: {exc}",
+                        "exception_type": type(exc).__name__,
+                    },
+                }
+            self._send(200 if payload.get("ok") else 404, payload, cors=True)
+            return
+
         if path == "/api/ods-preview/batches":
             qs = parse_qs(parsed.query or "")
             try:
@@ -1091,6 +1233,35 @@ class Handler(BaseHTTPRequestHandler):
                     "ods_dir_hint": _effective_ods_dir(),
                     "error": {
                         "message": f"无法连接或查询 DuckDB（数据预览批次列表）：{type(exc).__name__}: {exc}",
+                        "exception_type": type(exc).__name__,
+                        "detail": str(exc),
+                    },
+                }
+            self._send(200 if payload.get("ok") else 503, payload)
+            return
+
+        if path == "/api/ods-preview/overview":
+            qs = parse_qs(parsed.query or "")
+            try:
+                lim = int((qs.get("limit", ["500"])[0] or "500").strip() or "500")
+            except Exception:
+                lim = 500
+            try:
+                from db.duckdb_conn import get_conn
+                from db.schema_sqlfiles import init_all_tables
+                from src.local_api.ods_preview import list_ods_inventory_overview
+
+                conn = get_conn()
+                init_all_tables(conn)
+                payload = list_ods_inventory_overview(conn, limit=lim)
+            except Exception as exc:
+                from src.local_api.ods_preview import _effective_ods_dir
+
+                payload = {
+                    "ok": False,
+                    "ods_dir_hint": _effective_ods_dir(),
+                    "error": {
+                        "message": f"无法连接或查询 DuckDB（ODS 库存总览）：{type(exc).__name__}: {exc}",
                         "exception_type": type(exc).__name__,
                         "detail": str(exc),
                     },
@@ -3314,12 +3485,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/export/invoices/count":
             qs = parse_qs(parsed.query or "")
-            stat_year = (qs.get("stat_year", [""])[0] or "").strip() or None
-            entity_id = (qs.get("entity_id", [""])[0] or "").strip() or None
-            date_from = (qs.get("date_from", [""])[0] or "").strip() or None
-            date_to = (qs.get("date_to", [""])[0] or "").strip() or None
-            fpzt = (qs.get("fpzt", [""])[0] or "").strip() or None
-            seller_tax_no = (qs.get("seller_tax_no", [""])[0] or "").strip() or None
+            kw = _export_invoices_kwargs_from_qs(qs)
+            kw.pop("fmt", None)
             try:
                 from db.duckdb_conn import get_conn
                 from db.schema_sqlfiles import init_all_tables
@@ -3327,15 +3494,7 @@ class Handler(BaseHTTPRequestHandler):
 
                 conn = get_conn()
                 init_all_tables(conn)
-                payload = api_export_invoices_count(
-                    conn,
-                    stat_year=stat_year,
-                    entity_id=entity_id,
-                    seller_tax_no=seller_tax_no,
-                    date_from=date_from,
-                    date_to=date_to,
-                    fpzt=fpzt,
-                )
+                payload = api_export_invoices_count(conn, **kw)
                 self._send(200 if payload.get("ok") else 400, payload)
             except Exception as exc:
                 self._send(500, {"ok": False, "error": {"message": str(exc), "exception_type": type(exc).__name__}})
@@ -3352,13 +3511,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/export/invoices":
             qs = parse_qs(parsed.query or "")
-            stat_year = (qs.get("stat_year", [""])[0] or "").strip() or None
-            entity_id = (qs.get("entity_id", [""])[0] or "").strip() or None
-            date_from = (qs.get("date_from", [""])[0] or "").strip() or None
-            date_to = (qs.get("date_to", [""])[0] or "").strip() or None
-            fpzt = (qs.get("fpzt", [""])[0] or "").strip() or None
-            seller_tax_no = (qs.get("seller_tax_no", [""])[0] or "").strip() or None
-            fmt = (qs.get("format", ["csv"])[0] or "csv").strip()
+            kw = _export_invoices_kwargs_from_qs(qs)
             try:
                 from db.duckdb_conn import get_conn
                 from db.schema_sqlfiles import init_all_tables
@@ -3366,16 +3519,7 @@ class Handler(BaseHTTPRequestHandler):
 
                 conn = get_conn()
                 init_all_tables(conn)
-                status, body, ctype, fname = api_export_invoices(
-                    conn,
-                    stat_year=stat_year,
-                    entity_id=entity_id,
-                    seller_tax_no=seller_tax_no,
-                    date_from=date_from,
-                    date_to=date_to,
-                    fpzt=fpzt,
-                    fmt=fmt,
-                )
+                status, body, ctype, fname = api_export_invoices(conn, **kw)
                 if ctype and isinstance(body, bytes):
                     self._send_file(status, body, content_type=ctype, filename=fname or "export.csv")
                 else:
@@ -5098,22 +5242,53 @@ class Handler(BaseHTTPRequestHandler):
                 from db.duckdb_conn import get_conn
                 from db.schema_sqlfiles import init_all_tables
                 from src.local_api.ods_preview import delete_ods_import_batch, delete_ods_import_session
+                from src.services.import_report import mark_import_reports_ods_deleted
 
                 conn = get_conn()
                 init_all_tables(conn)
+                batch_id = str(body.get("batch_id") or "")
+                session_id = str(body.get("session_id") or "")
                 if scope == "batch":
-                    payload = delete_ods_import_batch(conn, batch_id=str(body.get("batch_id") or ""))
+                    payload = delete_ods_import_batch(conn, batch_id=batch_id)
                 elif scope == "session":
                     payload = delete_ods_import_session(
                         conn,
-                        batch_id=str(body.get("batch_id") or ""),
-                        session_id=str(body.get("session_id") or ""),
+                        batch_id=batch_id,
+                        session_id=session_id,
                     )
                 else:
                     payload = {
                         "ok": False,
                         "error": {"message": "请求体 scope 须为 batch 或 session"},
                     }
+                # 双保险：即使旧版 delete_* 未回写台账，删除成功后仍在此标记
+                if payload.get("ok") and not (payload.get("import_report_mark") or {}).get("marked_count"):
+                    try:
+                        if scope == "batch":
+                            mark_out = mark_import_reports_ods_deleted(
+                                batch_id=batch_id,
+                                session_id=None,
+                                delete_scope="batch",
+                                reason="manual_ods_delete",
+                            )
+                        else:
+                            mark_out = mark_import_reports_ods_deleted(
+                                batch_id=batch_id,
+                                session_id=session_id,
+                                delete_scope="session",
+                                reason="manual_ods_delete",
+                            )
+                        payload = dict(payload)
+                        payload["import_report_mark"] = mark_out
+                    except Exception as mark_exc:  # noqa: BLE001
+                        payload = dict(payload)
+                        payload["import_report_mark"] = {
+                            "ok": False,
+                            "error": {
+                                "message": str(mark_exc),
+                                "exception_type": type(mark_exc).__name__,
+                            },
+                        }
             except Exception as exc:
                 payload = {
                     "ok": False,
@@ -5158,6 +5333,129 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 }
             self._send(200, payload)
+            return
+        if path == "/api/import/scan-directory":
+            body = self._read_json()
+            root_dir = str(body.get("root_dir") or body.get("path") or "").strip()
+            if not root_dir:
+                self._send(400, {"ok": False, "error": {"message": "root_dir 不能为空"}})
+                return
+            recursive = body.get("recursive", True)
+            if not isinstance(recursive, bool):
+                recursive = str(recursive).strip().lower() in {"1", "true", "yes", "y", "on"}
+            try:
+                from pathlib import Path as _Path
+
+                from src.services.ingestion_service import scan_directory
+
+                root = _Path(root_dir)
+                if not root.is_dir():
+                    self._send(
+                        400,
+                        {"ok": False, "error": {"message": f"目录不存在或不可访问：{root_dir}"}},
+                    )
+                    return
+                scan = scan_directory(root, recursive=bool(recursive), include_zip=False)
+                files_out: list[dict] = []
+                for p in scan.excel_paths:
+                    try:
+                        sz = int(_Path(p).stat().st_size)
+                    except Exception:
+                        sz = 0
+                    files_out.append(
+                        {
+                            "path": p,
+                            "file_name": _Path(p).name,
+                            "size_bytes": sz,
+                            "path_label": p,
+                        }
+                    )
+                self._send(
+                    200,
+                    {
+                        "ok": True,
+                        "root_dir": str(root.resolve()),
+                        "recursive": bool(recursive),
+                        "count": len(files_out),
+                        "files": files_out,
+                        "excel_paths": [f["path"] for f in files_out],
+                    },
+                )
+            except Exception as exc:
+                self._send(
+                    500,
+                    {
+                        "ok": False,
+                        "error": {
+                            "message": "扫描目录失败",
+                            "exception_type": type(exc).__name__,
+                            "detail": str(exc),
+                        },
+                    },
+                )
+            return
+        if path == "/api/import/pick-folder":
+            try:
+                from src.local_api.native_dialogs import pick_folder_dialog
+
+                payload = pick_folder_dialog()
+            except Exception as exc:
+                payload = {
+                    "ok": False,
+                    "error": {
+                        "message": "打开文件夹对话框失败",
+                        "exception_type": type(exc).__name__,
+                        "detail": str(exc),
+                    },
+                }
+            status = 200 if payload.get("ok") or payload.get("cancelled") else 500
+            self._send(status, payload)
+            return
+        if path == "/api/format-precheck":
+            body = self._read_json()
+            raw_paths = body.get("paths") or body.get("excel_paths") or []
+            if isinstance(raw_paths, str):
+                raw_paths = [raw_paths]
+            if not isinstance(raw_paths, list) or not raw_paths:
+                self._send(400, {"ok": False, "error": {"message": "paths 必须是非空字符串数组"}})
+                return
+            paths = [str(x).strip() for x in raw_paths if str(x).strip()]
+            if not paths:
+                self._send(400, {"ok": False, "error": {"message": "paths 必须是非空字符串数组"}})
+                return
+            tsk = body.get("target_sheet_keys") or []
+            if not isinstance(tsk, list):
+                tsk = []
+            target_sheet_keys = [str(x).strip() for x in tsk if str(x).strip()]
+            if not target_sheet_keys:
+                self._send(
+                    400,
+                    {"ok": False, "error": {"message": "target_sheet_keys 不能为空（字符串数组）"}},
+                )
+                return
+            client_mb = body.get("client_max_upload_mb")
+            if client_mb is None:
+                client_mb = body.get("max_upload_mb")
+            eff_max = _effective_max_upload_bytes("" if client_mb is None else str(client_mb))
+            try:
+                from src.services.format_precheck import precheck_excel_paths
+
+                payload = precheck_excel_paths(paths, target_sheet_keys, max_bytes=eff_max)
+                # 与前端约定：structure_issues ≈ browserIssues，yaml_issues ≈ yamlCoverageIssues
+                payload["browser_issues"] = list(payload.get("structure_issues") or [])
+                self._send(200, payload)
+            except Exception as exc:
+                self._send(
+                    500,
+                    {
+                        "ok": False,
+                        "error": {
+                            "message": "格式预检失败",
+                            "exception_type": type(exc).__name__,
+                            "detail": str(exc),
+                        },
+                    },
+                )
             return
         if path == "/api/import-sessions":
             body = self._read_json()
@@ -5935,12 +6233,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/export/invoices/count":
             qs = parse_qs(parsed.query or "")
-            stat_year = (qs.get("stat_year", [""])[0] or "").strip() or None
-            entity_id = (qs.get("entity_id", [""])[0] or "").strip() or None
-            date_from = (qs.get("date_from", [""])[0] or "").strip() or None
-            date_to = (qs.get("date_to", [""])[0] or "").strip() or None
-            fpzt = (qs.get("fpzt", [""])[0] or "").strip() or None
-            seller_tax_no = (qs.get("seller_tax_no", [""])[0] or "").strip() or None
+            kw = _export_invoices_kwargs_from_qs(qs)
+            kw.pop("fmt", None)
             try:
                 from db.duckdb_conn import get_conn
                 from db.schema_sqlfiles import init_all_tables
@@ -5948,15 +6242,7 @@ class Handler(BaseHTTPRequestHandler):
 
                 conn = get_conn()
                 init_all_tables(conn)
-                payload = api_export_invoices_count(
-                    conn,
-                    stat_year=stat_year,
-                    entity_id=entity_id,
-                    seller_tax_no=seller_tax_no,
-                    date_from=date_from,
-                    date_to=date_to,
-                    fpzt=fpzt,
-                )
+                payload = api_export_invoices_count(conn, **kw)
                 self._send(200 if payload.get("ok") else 400, payload)
             except Exception as exc:
                 self._send(500, {"ok": False, "error": {"message": str(exc), "exception_type": type(exc).__name__}})
@@ -5964,13 +6250,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/export/invoices":
             qs = parse_qs(parsed.query or "")
-            stat_year = (qs.get("stat_year", [""])[0] or "").strip() or None
-            entity_id = (qs.get("entity_id", [""])[0] or "").strip() or None
-            date_from = (qs.get("date_from", [""])[0] or "").strip() or None
-            date_to = (qs.get("date_to", [""])[0] or "").strip() or None
-            fpzt = (qs.get("fpzt", [""])[0] or "").strip() or None
-            seller_tax_no = (qs.get("seller_tax_no", [""])[0] or "").strip() or None
-            fmt = (qs.get("format", ["csv"])[0] or "csv").strip()
+            kw = _export_invoices_kwargs_from_qs(qs)
             try:
                 from db.duckdb_conn import get_conn
                 from db.schema_sqlfiles import init_all_tables
@@ -5978,16 +6258,7 @@ class Handler(BaseHTTPRequestHandler):
 
                 conn = get_conn()
                 init_all_tables(conn)
-                status, body, ctype, fname = api_export_invoices(
-                    conn,
-                    stat_year=stat_year,
-                    entity_id=entity_id,
-                    seller_tax_no=seller_tax_no,
-                    date_from=date_from,
-                    date_to=date_to,
-                    fpzt=fpzt,
-                    fmt=fmt,
-                )
+                status, body, ctype, fname = api_export_invoices(conn, **kw)
                 if ctype and isinstance(body, bytes):
                     self._send_file(status, body, content_type=ctype, filename=fname or "export.csv")
                 else:
@@ -6339,16 +6610,8 @@ class Handler(BaseHTTPRequestHandler):
 
                 conn = get_conn()
                 init_all_tables(conn)
-                status, payload, ctype, fname = api_export_invoices(
-                    conn,
-                    stat_year=str(body.get("stat_year") or "").strip() or None,
-                    entity_id=str(body.get("entity_id") or body.get("entityId") or "").strip() or None,
-                    seller_tax_no=str(body.get("seller_tax_no") or body.get("sellerTaxNo") or "").strip() or None,
-                    date_from=str(body.get("date_from") or body.get("dateFrom") or "").strip() or None,
-                    date_to=str(body.get("date_to") or body.get("dateTo") or "").strip() or None,
-                    fpzt=str(body.get("fpzt") or body.get("invoice_status") or "").strip() or None,
-                    fmt=str(body.get("format") or "csv").strip(),
-                )
+                kw = _export_invoices_kwargs_from_body(body if isinstance(body, dict) else {})
+                status, payload, ctype, fname = api_export_invoices(conn, **kw)
                 if ctype and isinstance(payload, bytes):
                     self._send_file(status, payload, content_type=ctype, filename=fname or "export.csv")
                 else:
@@ -7197,6 +7460,7 @@ class Handler(BaseHTTPRequestHandler):
 
                 conn = get_conn()
                 refresh = True
+                reset_reports_all = False
                 if isinstance(body, dict):
                     if "refresh_aggregates" in body:
                         refresh = bool(body.get("refresh_aggregates"))
@@ -7204,7 +7468,15 @@ class Handler(BaseHTTPRequestHandler):
                         refresh = bool(body.get("refreshAggregates"))
                     elif body.get("no_refresh") or body.get("noRefresh"):
                         refresh = False
-                payload = purge_demo_analysis_data(conn, refresh_aggregates=refresh)
+                    if "reset_import_reports_all" in body:
+                        reset_reports_all = bool(body.get("reset_import_reports_all"))
+                    elif "resetImportReportsAll" in body:
+                        reset_reports_all = bool(body.get("resetImportReportsAll"))
+                payload = purge_demo_analysis_data(
+                    conn,
+                    refresh_aggregates=refresh,
+                    reset_import_reports_all=reset_reports_all,
+                )
             except Exception as exc:
                 payload = {
                     "ok": False,
@@ -7466,6 +7738,8 @@ class _SessionStore:
         if fail_policy not in {"stop", "skip"}:
             fail_policy = "skip"
         force_reimport = bool(body.get("force_reimport"))
+        auto_dwd_after_import = bool(body.get("auto_dwd_after_import"))
+        rebuild_enterprise_year_rel = bool(body.get("rebuild_enterprise_year_rel")) and auto_dwd_after_import
         field_mapping_template_id = _parse_field_mapping_template_id(
             body.get("field_mapping_template_id") or body.get("template_id")
         )
@@ -7484,8 +7758,8 @@ class _SessionStore:
                 fail_policy,
                 path_labels,
                 force_reimport,
-                False,
-                False,
+                auto_dwd_after_import,
+                rebuild_enterprise_year_rel,
                 field_mapping_template_id,
             ),
             daemon=True,
@@ -8006,7 +8280,7 @@ class _SessionStore:
                         target_sheet_keys=target_sheet_keys,
                         conn=conn,
                         force_reimport=bool(force_reimport),
-                        force_reason="ui_force_reimport" if force_reimport else None,
+                        force_reason="ui_overwrite_same_file" if force_reimport else None,
                         emit_event=lambda ev_type, payload: self._emit(session_id, str(ev_type), dict(payload or {})),
                         field_mapping_template_meta=tmpl_meta,
                     )
@@ -8067,18 +8341,60 @@ class _SessionStore:
                     )
                 else:
                     ok_files += 1
+                    fr_payload: dict[str, Any] = {
+                        **base_fr,
+                        "result": "success",
+                        "rows_loaded": log0.get("rows_loaded"),
+                        "rows_written_ods": log0.get("rows_written_ods"),
+                        "rows_dropped_within_file": log0.get("rows_dropped_within_file"),
+                        "reject_row_ranges": log0.get("reject_row_ranges") or [],
+                        "reject_row_samples": log0.get("reject_row_samples") or [],
+                    }
+                    if log0.get("is_force_reimport"):
+                        fr_payload["is_force_reimport"] = True
+                        fr_payload["overwrite_of_batch"] = log0.get("overwrite_of_batch")
+                        fr_payload["overwrite_of_session"] = log0.get("overwrite_of_session")
+                        fr_payload["overwrite_removed_parquet_files"] = (
+                            log0.get("overwrite_removed_parquet_files") or []
+                        )
+                        if log0.get("reason"):
+                            fr_payload["reason"] = log0.get("reason")
+                    # 同文件覆盖后：按旧 source_parquet_file 清理 DWD，避免叠双份
+                    removed_paths = log0.get("overwrite_removed_parquet_files") or []
+                    if removed_paths and conn is not None:
+                        try:
+                            from src.local_api.dwd_preview import (
+                                delete_dwd_rows_by_source_parquet_files,
+                            )
+
+                            dwd_clean = delete_dwd_rows_by_source_parquet_files(
+                                conn, parquet_paths=list(removed_paths)
+                            )
+                            fr_payload["overwrite_dwd_cleanup"] = dwd_clean
+                            self._emit(
+                                session_id,
+                                "overwrite_dwd_cleanup",
+                                {
+                                    "file_key": file_key,
+                                    "file_name": file_name,
+                                    "removed_parquet_count": len(removed_paths),
+                                    "ok": bool(dwd_clean.get("ok")),
+                                    "deleted_rows_by_table": dwd_clean.get("deleted_rows_by_table")
+                                    or {},
+                                    "error": dwd_clean.get("error"),
+                                },
+                            )
+                        except Exception as dwd_exc:
+                            fr_payload["overwrite_dwd_cleanup"] = {
+                                "ok": False,
+                                "error": {
+                                    "message": f"{type(dwd_exc).__name__}: {dwd_exc}",
+                                },
+                            }
                     self._emit(
                         session_id,
                         "file_result",
-                        {
-                            **base_fr,
-                            "result": "success",
-                            "rows_loaded": log0.get("rows_loaded"),
-                            "rows_written_ods": log0.get("rows_written_ods"),
-                            "rows_dropped_within_file": log0.get("rows_dropped_within_file"),
-                            "reject_row_ranges": log0.get("reject_row_ranges") or [],
-                            "reject_row_samples": log0.get("reject_row_samples") or [],
-                        },
+                        fr_payload,
                     )
 
         self._emit(
@@ -8095,6 +8411,7 @@ class _SessionStore:
             },
         )
 
+        post_dwd_payload: dict[str, Any] | None = None
         if auto_dwd_after_import and ok_files > 0:
             self._emit(
                 session_id,
@@ -8106,6 +8423,22 @@ class _SessionStore:
                 },
             )
             dwd_out: dict[str, Any]
+            dwd_stop = threading.Event()
+
+            def _dwd_heartbeat_loop() -> None:
+                while not dwd_stop.wait(4.0):
+                    self._emit(
+                        session_id,
+                        "import_heartbeat",
+                        {
+                            "stage": "post_dwd",
+                            "message": "DWD 构建进行中",
+                            "import_batch_id": batch_id,
+                        },
+                    )
+
+            dwd_hb = threading.Thread(target=_dwd_heartbeat_loop, daemon=True)
+            dwd_hb.start()
             try:
                 from src.local_api.dwd_build import build_dwd_for_batch
 
@@ -8129,6 +8462,9 @@ class _SessionStore:
                         "exception_type": type(exc).__name__,
                     },
                 }
+            finally:
+                dwd_stop.set()
+                dwd_hb.join(timeout=1.5)
             end_payload: dict[str, Any] = {
                 "ok": bool(dwd_out.get("ok")),
                 "import_batch_id": batch_id,
@@ -8139,7 +8475,47 @@ class _SessionStore:
                 end_payload["enterprise_year_rel_rebuild"] = dwd_out.get("enterprise_year_rel_rebuild")
             if not dwd_out.get("ok"):
                 end_payload["error"] = dwd_out.get("error")
+            post_dwd_payload = end_payload
             self._emit(session_id, "post_dwd_end", end_payload)
+
+        # 导入台账落盘（与 ODS 解耦；失败不阻断会话结束）
+        try:
+            from src.services.import_report import write_import_session_report
+
+            with self._lock:
+                sess = self._sessions.get(session_id) or {}
+                events_snap = list(sess.get("events") or [])
+            report_out = write_import_session_report(
+                batch_id=batch_id,
+                session_id=session_id,
+                excel_paths=excel_paths,
+                path_labels=path_labels,
+                target_sheet_keys=target_sheet_keys,
+                fail_policy=fail_policy,
+                force_reimport=bool(force_reimport),
+                field_mapping_template=tmpl_meta,
+                summary={
+                    "success_files": ok_files,
+                    "failed_files": fail_files,
+                    "skipped_files": skip_files,
+                },
+                events=events_snap,
+                post_dwd=post_dwd_payload,
+                ods_dir=ods_dir,
+            )
+            self._emit(session_id, "import_report_written", report_out)
+        except Exception as exc:  # noqa: BLE001
+            self._emit(
+                session_id,
+                "import_report_written",
+                {
+                    "ok": False,
+                    "error": {
+                        "message": f"导入报告落盘失败：{type(exc).__name__}: {exc}",
+                        "exception_type": type(exc).__name__,
+                    },
+                },
+            )
 
         self._finish(session_id)
 

@@ -17,11 +17,23 @@
 
 ---
 
-## 1. 三类数据边界（先划清，再动手）
+## 1. 数据边界与初始化层级（先划清，再动手）
 
-模拟 / 预置不能混为一谈。清库只清「假业务」，**预置主数据要留着**。
+日常不只是「清演示」，更常见的是**广义初始化/重置**：把运行态拉回干净起点。  
+无论哪一层重置，**系统分类数据（A 类）都必须保留或可自动再灌入**；不能把「初始化」做成拆系统。
 
-### A. 应预置 / 保留（系统能跑起来、映射能对上）
+### 重置层级（由轻到重）
+
+| 层级 | 意图 | 会清什么 | 必须保留 / 自动恢复 |
+|------|------|----------|---------------------|
+| **R1 清演示** | 验收前去掉联调假票 | B 类演示业务 + `demo_analysis_*` 导入报告 | A 类系统预置；C 类真实试跑默认保留 |
+| **R2 清试跑批次** | 某批真实导入不要了 | 指定 `import_batch_id` 的 ODS/DWD/该批报告 | A 类；其他批次不动 |
+| **R3 报告目录初始化** | 只要空台账、不动库 | `data/import_reports` 整目录恢复为空（仅 `.gitkeep`） | A/B/C 库内数据都不动 |
+| **R4 开发库重建** | 本地库搅乱、可丢全部业务 | 删 `warehouse.duckdb` 后重启 | A 类由 bootstrap 再灌入；**定版/生产勿用** |
+
+「初始化」默认指 **R1～R3 择一或组合**；只有明确说「推倒库」才走 R4。
+
+### A. 应预置 / 保留（系统分类，重置也不丢）
 
 | 类别 | 典型位置 | 为什么保留 |
 |------|----------|------------|
@@ -31,10 +43,11 @@
 | 监管体系初始模板 | `dim_org_sys` 的 bootstrap 模板（多为停用） | 组织维度字典项，供真实台账选用，不是演示假票 |
 | 回归样例资产 | `artifacts/regression/invoice/`（可匿名化） | 固定回归，与运行库业务数据分离 |
 | 演示 JSON 资产文件本身 | 如 `property_ledger_seed.json` | 仅作「可再写入」的源文件；**库内**对应 `demo_seed_*` 行可清 |
+| 字段映射模板等用户配置（若已定版） | `data/config/` 下非演示覆盖 | 属系统/部署配置，不随 B 类演示假票一起清 |
 
-`purge_demo_analysis_data` **明确不删除**上表内容。
+`purge_demo_analysis_data`（R1）**明确不删除**上表内容。
 
-### B. 可清的演示假数据（联调看板用，验收前建议清）
+### B. 可清的演示假数据（R1）
 
 特征：`demo_analysis_` / `demo_seed_` 前缀，或白名单演示税号（含 `MA01DEMO` 等）。
 
@@ -45,15 +58,16 @@
 | 演示花名册 / 年度关系 | 演示税号白名单或 `data_source=demo_analysis_seed` |
 | 演示审计旗标 | `flag_id` / `analysis_batch` = `demo_analysis_*` |
 | 演示 ODS 批次（若有） | `ods_load_log.import_batch_id` LIKE `demo_analysis_%` |
+| 演示导入报告 | `data/import_reports/demo_analysis_*`（R3 用 `--reset-import-reports` 整目录清空） |
 
 清除后不影响真实 Excel 导入验收。操作见第 5 节。
 
-### C. 试跑真实批次（按 batch 删，勿与预置/演示混谈）
+### C. 试跑真实批次（R2，按 batch 删）
 
 用真实发票试导入时，使用独立 `import_batch_id`（如 `real_v1_smoke_YYYYMMDD`）。
 
 - **不是**预置主数据，也 **不是** `demo_analysis_` 假数据。
-- 删除路径：先 DWD 批次 → 再 ODS 批次（Parquet + manifests + 日志）。
+- 删除路径：先 DWD 批次 → 再 ODS 批次（Parquet + manifests + 日志）→ 可选删该批 `import_reports`。
 - **不要**为清试跑而 `DROP` 整库或 purge 预置编码。
 
 ---
@@ -129,9 +143,12 @@
 
 ---
 
-## 5. 清除操作怎么选
+## 5. 初始化 / 清除操作怎么选
 
-### 5.1 清演示假数据（推荐，验收前）
+先问自己要的是哪一层（见第 1 节 R1～R4），再动手。  
+**任何一层都不要清掉 A 类系统预置**；若走 R4，靠 bootstrap 自动恢复 A 类。
+
+### 5.1 R1 清演示假数据（验收前常用）
 
 ```text
 python scripts/purge_demo_analysis_data.py
@@ -143,18 +160,28 @@ python scripts/purge_demo_analysis_data.py
 行为：
 
 - 只删 `demo_analysis_` / `demo_seed_` 及白名单演示税号相关业务行；
+- 同步清除 `data/import_reports` 下 `demo_analysis_*` 批次导入报告（真实试跑报告默认保留）；
 - 按演示年度重算关系 / DWS，避免聚合残留；
 - **保留**税收分类编码等预置主数据（响应字段 `preserved` 可核对）。
 
-可选：`--no-refresh` / `{ "refresh_aggregates": false }` 跳过聚合重算。
+可选：
 
-### 5.2 清试跑真实批次
+- `--no-refresh` / `{ "refresh_aggregates": false }` 跳过聚合重算；
+- `--reset-import-reports` / `{ "reset_import_reports_all": true }` → 同时做 **R3**（报告目录空初始态）。
+
+### 5.2 R2 清试跑真实批次
 
 1. 先删 DWD（若已构建）：按批次删除（只清 DWD 行与水位）。
 2. 再删 ODS：按批次删除 Parquet + manifests + `ods_load_log`。
-3. Streamlit「ODS 批次与会话管理」亦可删；`INVOICELENS_DB_MODE=prod` 时 UI 禁止删。
+3. 需要时再删 `data/import_reports/{该 batch}/`。
+4. Streamlit「ODS 批次与会话管理」亦可删；`INVOICELENS_DB_MODE=prod` 时 UI 禁止删。
 
-### 5.3 开发库推倒重来（仅 dev，慎用）
+### 5.3 R3 仅初始化导入报告目录
+
+不碰 DuckDB / ODS / DWD。用 R1 的 `--reset-import-reports`，或直接清空 `data/import_reports`（保留 `.gitkeep`）。  
+适用于「台账归档要归零，业务数据还要留着」的场景。
+
+### 5.4 R4 开发库推倒重来（仅 dev，慎用）
 
 仅当本地库已搅乱且可丢弃全部业务数据时：备份后删 `data/database/warehouse.duckdb`，重启重建。  
 重启后税收编码等 bootstrap 会按空表再灌入（仍属 A 类预置）。**定版 / 生产勿用。**

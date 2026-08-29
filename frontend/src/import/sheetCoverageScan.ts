@@ -116,7 +116,21 @@ export async function aggregateSheetCoverage(
   const total = queue.length
 
   for (let i = 0; i < total; i++) {
-    perFile.push(await scanOneWorkbookSheetCoverage(queue[i]!.file, keys))
+    const row = queue[i]!
+    const file = row.file
+    if (!file) {
+      perFile.push({
+        fileName: row.absolutePath || row.pathLabel || `file-${i + 1}`,
+        ok: false,
+        error: '本机路径队列无浏览器 File，无法在浏览器内扫描工作表',
+        allSheetNames: [],
+        hitsByKey: Object.fromEntries(keys.map((k) => [k, []])),
+        unmatchedInFile: [],
+      })
+      onProgress?.(i + 1, total)
+      continue
+    }
+    perFile.push(await scanOneWorkbookSheetCoverage(file, keys))
     onProgress?.(i + 1, total)
   }
 
