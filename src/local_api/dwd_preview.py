@@ -649,3 +649,93 @@ def delete_dwd_load_batch(conn: Any, *, batch_id: str) -> dict[str, Any]:
         "deleted_rows_by_table": deleted_by_table,
         "ods_sessions_reset": int(n_log),
     }
+
+
+def _normalize_parquet_path_keys(raw: str) -> list[str]:
+    """
+    生成用于匹配 ``source_parquet_file`` 的归一化键：
+    统一为正斜杠 + 小写（兼容 Windows 路径分隔符与盘符大小写差异）。
+    """
+    s = str(raw or "").strip()
+    if not s:
+        return []
+    # 原串与 slash 归一后再 lower，覆盖「库内原样」与「调用方写法」两侧
+    keys: list[str] = []
+    seen: set[str] = set()
+    for cand in (s, s.replace("\\", "/"), s.replace("/", "\\")):
+        if not cand:
+            continue
+        norm = cand.replace("\\", "/").casefold()
+        if norm and norm not in seen:
+            seen.add(norm)
+            keys.append(norm)
+    return keys
+
+
+def delete_dwd_rows_by_source_parquet_files(
+    conn: Any, *, parquet_paths: list[str]
+) -> dict[str, Any]:
+    """
+    按 ODS ``source_parquet_file`` 路径删除 DWD 行。
+    用于「同文件覆盖」：旧 Parquet 被替换后，清掉仍指向旧路径的 DWD 行，避免叠双份。
+
+    匹配口径：``lower(replace(path, '\\', '/'))`` 与入参归一化键比较（不区分 \\ / 与大小写）。
+    """
+    path_keys: list[str] = []
+    seen: set[str] = set()
+    for raw in parquet_paths or []:
+        for key in _normalize_parquet_path_keys(str(raw or "")):
+            if key not in seen:
+                seen.add(key)
+                path_keys.append(key)
+    if not path_keys:
+        return {"ok": True, "path_count": 0, "deleted_rows_by_table": {}}
+
+    try:
+        from db.schema_sqlfiles import init_all_tables
+
+        placeholders = ", ".join(["?"] * len(path_keys))
+        # 审计含义：只删「血缘路径命中被覆盖旧落地」的行；NULL 血缘保留（历史/非 ODS 来源）
+        # chr(92)=反斜杠，避免 SQL 字符串转义歧义
+        keep_where = (
+            f"(source_parquet_file IS NULL OR "
+            f"lower(replace(CAST(source_parquet_file AS VARCHAR), chr(92), '/')) "
+            f"NOT IN ({placeholders}))"
+        )
+        deleted_by_table: dict[str, int] = {}
+        for table, pk in _dwd_sort_tables_header_last(_dwd_preview_target_tables(conn)):
+            try:
+                cols = {
+                    str(r[0]).strip()
+                    for r in conn.execute(f"DESCRIBE {table}").fetchall()
+                    if r and r[0] is not None
+                }
+            except Exception:
+                continue
+            if "source_parquet_file" not in cols:
+                continue
+            deleted_by_table[table] = _dwd_swap_table_keep_where(
+                conn,
+                table=table,
+                pk=pk,
+                keep_where_sql=keep_where,
+                keep_params=list(path_keys),
+            )
+        init_all_tables(conn)
+    except Exception as exc:
+        _close_conn_if_duckdb_unusable(exc)
+        return {
+            "ok": False,
+            "error": {
+                "message": "按 source_parquet_file 删除 DWD 行失败",
+                "exception_type": type(exc).__name__,
+                "detail": str(exc),
+            },
+            "path_count": len(path_keys),
+        }
+
+    return {
+        "ok": True,
+        "path_count": len(path_keys),
+        "deleted_rows_by_table": deleted_by_table,
+    }
