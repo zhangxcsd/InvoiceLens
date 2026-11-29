@@ -132,6 +132,7 @@ def main() -> None:
             by_session = {(r["batch_id"], r["session_id"]): r for r in sessions}
             assert by_session[("b1", "s1")]["total_rows"] == 100
             assert by_session[("b1", "s1")]["rows_written"] == 100
+            assert by_session[("b1", "s1")]["rows_delta"] == 0
             assert by_session[("b1", "s1")]["parquet_path_count"] == 2
             assert by_session[("b1", "s1")]["paths_by_table_type"] == {
                 "inv_header": 1,
@@ -142,7 +143,9 @@ def main() -> None:
             assert by_session[("b1", "s0")]["total_rows"] == 40
             assert by_session[("b1", "s0")]["parquet_path_count"] == 0
             assert by_session[("b2", "s2")]["rows_written"] == 48
+            assert by_session[("b2", "s2")]["rows_delta"] == 2  # 50 读入 - 48 写出
             assert by_session[("b3", "s3")]["rows_written"] == 0
+            assert by_session[("b3", "s3")]["rows_delta"] == 619025
             # 按 load_time 倒序：s3 > s2 > s1 > s0
             assert [r["session_id"] for r in sessions] == ["s3", "s2", "s1", "s0"]
 

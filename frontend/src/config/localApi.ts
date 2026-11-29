@@ -1519,6 +1519,22 @@ export async function postImportPickFolder(signal?: AbortSignal): Promise<{
   return (await res.json().catch(() => ({ ok: false }))) as any
 }
 
+/** 本机 API：在资源管理器中打开 ODS 落盘根目录（仅服务端生效路径） */
+export async function postOdsOpenDir(signal?: AbortSignal): Promise<{
+  ok: boolean
+  path?: string
+  ods_dir?: string
+  error?: { message?: string; detail?: string }
+}> {
+  const res = await apiFetch('/api/ods-preview/open-dir', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+    signal,
+  })
+  return (await res.json().catch(() => ({ ok: false }))) as any
+}
+
 export type FormatPrecheckApiResult = {
   ok: boolean
   passed?: boolean
@@ -1748,7 +1764,20 @@ export type OdsInventoryTableTypeRow = {
   session_count: number
 }
 
-/** 会话级明细（概览第三块默认展示） */
+export type OdsInventoryRejectSample = {
+  seq_no?: number | string | null
+  sheet?: string
+  field?: string
+  reason?: string
+  exception_type?: string
+}
+
+export type OdsInventoryRejectRange = {
+  seq_no_start: number
+  seq_no_end: number
+  reason: string
+}
+
 export type OdsInventorySessionRow = {
   batch_id: string
   session_id: string
@@ -1758,6 +1787,15 @@ export type OdsInventorySessionRow = {
   total_rows: number
   /** 实际写出 ODS 行 */
   rows_written: number
+  /** 读入 − 写出（未落盘行数） */
+  rows_delta: number
+  /** 行级拒收条数（来自文件日志） */
+  rows_dropped: number
+  /** 合计/汇总行静默跳过条数 */
+  rows_skipped_summary: number
+  reject_sample_count: number
+  reject_row_samples: OdsInventoryRejectSample[]
+  reject_row_ranges: OdsInventoryRejectRange[]
   success_count: number
   fail_count: number
   warn_count: number
@@ -1869,31 +1907,50 @@ export async function fetchOdsInventoryOverview(
         session_count: Number(r?.session_count ?? 0),
       }),
     )
-    const sessions: OdsInventorySessionRow[] = (Array.isArray(json.sessions) ? json.sessions : []).map((r: any) => ({
-      batch_id: String(r?.batch_id ?? ''),
-      session_id: String(r?.session_id ?? ''),
-      load_time: String(r?.load_time ?? ''),
-      file_count: Number(r?.file_count ?? 0),
-      total_rows: Number(r?.total_rows ?? 0),
-      rows_written: Number(r?.rows_written ?? 0),
-      success_count: Number(r?.success_count ?? 0),
-      fail_count: Number(r?.fail_count ?? 0),
-      warn_count: Number(r?.warn_count ?? 0),
-      parquet_path_count: Number(r?.parquet_path_count ?? 0),
-      paths_by_table_type: (() => {
-        const raw = r?.paths_by_table_type
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-        const out: Record<string, number> = {}
-        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-          const key = String(k || '').trim()
-          if (!key) continue
-          out[key] = Number(v ?? 0)
-        }
-        return out
-      })(),
-      table_type_count: Number(r?.table_type_count ?? 0),
-      table_types: Array.isArray(r?.table_types) ? r.table_types.map((x: unknown) => String(x)) : [],
-    }))
+    const sessions: OdsInventorySessionRow[] = (Array.isArray(json.sessions) ? json.sessions : []).map((r: any) => {
+      const totalRows = Number(r?.total_rows ?? 0)
+      const rowsWritten = Number(r?.rows_written ?? 0)
+      const rowsDeltaRaw = r?.rows_delta
+      const rowsDelta =
+        rowsDeltaRaw != null && Number.isFinite(Number(rowsDeltaRaw))
+          ? Math.max(0, Number(rowsDeltaRaw))
+          : Math.max(0, totalRows - rowsWritten)
+      return {
+        batch_id: String(r?.batch_id ?? ''),
+        session_id: String(r?.session_id ?? ''),
+        load_time: String(r?.load_time ?? ''),
+        file_count: Number(r?.file_count ?? 0),
+        total_rows: totalRows,
+        rows_written: rowsWritten,
+        rows_delta: rowsDelta,
+        rows_dropped: Number(r?.rows_dropped ?? 0),
+        rows_skipped_summary: Number(r?.rows_skipped_summary ?? 0),
+        reject_sample_count: Number(r?.reject_sample_count ?? 0),
+        reject_row_samples: Array.isArray(r?.reject_row_samples)
+          ? (r.reject_row_samples as OdsInventoryRejectSample[])
+          : [],
+        reject_row_ranges: Array.isArray(r?.reject_row_ranges)
+          ? (r.reject_row_ranges as OdsInventoryRejectRange[])
+          : [],
+        success_count: Number(r?.success_count ?? 0),
+        fail_count: Number(r?.fail_count ?? 0),
+        warn_count: Number(r?.warn_count ?? 0),
+        parquet_path_count: Number(r?.parquet_path_count ?? 0),
+        paths_by_table_type: (() => {
+          const raw = r?.paths_by_table_type
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+          const out: Record<string, number> = {}
+          for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+            const key = String(k || '').trim()
+            if (!key) continue
+            out[key] = Number(v ?? 0)
+          }
+          return out
+        })(),
+        table_type_count: Number(r?.table_type_count ?? 0),
+        table_types: Array.isArray(r?.table_types) ? r.table_types.map((x: unknown) => String(x)) : [],
+      }
+    })
     const batches: OdsInventoryBatchRow[] = (Array.isArray(json.batches) ? json.batches : []).map((r: any) => ({
       batch_id: String(r?.batch_id ?? ''),
       session_count: Number(r?.session_count ?? 0),

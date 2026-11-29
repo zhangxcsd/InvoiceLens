@@ -87,6 +87,52 @@ def _effective_ods_dir() -> str:
     return str(_project_root() / "data" / "ods")
 
 
+def open_ods_dir_in_explorer() -> dict[str, Any]:
+    """
+    仅打开本机生效的 ODS 落盘根目录（不接受客户端任意路径，避免目录穿越）。
+    """
+    from pathlib import Path
+
+    from src.local_api.native_dialogs import reveal_in_file_manager
+
+    root = Path(_effective_ods_dir()).expanduser()
+    try:
+        resolved = root.resolve(strict=False)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "ods_dir": str(root),
+            "error": {
+                "message": "无法解析落盘根目录",
+                "exception_type": type(exc).__name__,
+                "detail": str(exc),
+            },
+        }
+    if not resolved.exists():
+        return {
+            "ok": False,
+            "ods_dir": str(resolved),
+            "error": {
+                "message": "落盘根目录不存在或尚未创建",
+                "exception_type": "FileNotFoundError",
+                "detail": str(resolved),
+            },
+        }
+    if not resolved.is_dir():
+        return {
+            "ok": False,
+            "ods_dir": str(resolved),
+            "error": {
+                "message": "落盘根路径不是目录",
+                "exception_type": "NotADirectoryError",
+                "detail": str(resolved),
+            },
+        }
+    payload = reveal_in_file_manager(str(resolved))
+    payload["ods_dir"] = str(resolved)
+    return payload
+
+
 def _effective_ods_raw_dir() -> str:
     """与 excel_to_ods 默认 ODS_RAW 根目录一致。"""
     env = (os.getenv("INVOICELENS_ODS_RAW_DIR") or "").strip()
@@ -933,6 +979,27 @@ def _build_reconcile_hints(
     return hints
 
 
+def _parse_ods_detail_file_logs(detail_json: Any) -> list[dict[str, Any]]:
+    try:
+        raw = detail_json
+        if raw is None:
+            detail: Any = []
+        elif isinstance(raw, (dict, list)):
+            detail = raw
+        else:
+            detail = json.loads(str(raw))
+    except Exception:
+        return []
+
+    if isinstance(detail, list):
+        return [x for x in detail if isinstance(x, dict)]
+    if isinstance(detail, dict):
+        files_raw = detail.get("file_logs")
+        if isinstance(files_raw, list):
+            return [x for x in files_raw if isinstance(x, dict)]
+    return []
+
+
 def _session_rows_written_ods(
     *,
     detail_json: Any,
@@ -944,29 +1011,11 @@ def _session_rows_written_ods(
     （跳过重复时为 0，与读入行 total_rows/rows_loaded 区分）。
     旧日志无该字段时：有 Parquet 产物则回退为 total_rows，否则为 0。
     """
-    try:
-        raw = detail_json
-        if raw is None:
-            detail: Any = []
-        elif isinstance(raw, (dict, list)):
-            detail = raw
-        else:
-            detail = json.loads(str(raw))
-    except Exception:
-        detail = None
-
-    file_logs: list[Any] = []
-    if isinstance(detail, list):
-        file_logs = detail
-    elif isinstance(detail, dict):
-        files_raw = detail.get("file_logs")
-        if isinstance(files_raw, list):
-            file_logs = files_raw
-
+    file_logs = _parse_ods_detail_file_logs(detail_json)
     saw_written_field = False
     written = 0
     for item in file_logs:
-        if not isinstance(item, dict) or "rows_written_ods" not in item:
+        if "rows_written_ods" not in item:
             continue
         saw_written_field = True
         try:
@@ -978,6 +1027,76 @@ def _session_rows_written_ods(
     if parquet_path_count > 0:
         return max(0, int(total_rows or 0))
     return 0
+
+
+def _session_row_gap_meta(
+    *,
+    detail_json: Any,
+    total_rows: int,
+    rows_written: int,
+) -> dict[str, Any]:
+    """
+    读入/写出差额摘要（只读）：便于概览会话表展示「差几行、是否有拒收样本」。
+    旧日志可能有 dropped 但样本为空，仍以 rows_delta=读入-写出 为准。
+    """
+    file_logs = _parse_ods_detail_file_logs(detail_json)
+    dropped = 0
+    skipped_summary = 0
+    samples: list[dict[str, Any]] = []
+    ranges: list[dict[str, Any]] = []
+    for item in file_logs:
+        try:
+            dropped += int(item.get("rows_dropped_within_file") or 0)
+        except Exception:
+            pass
+        try:
+            skipped_summary += int(item.get("rows_skipped_summary") or 0)
+        except Exception:
+            pass
+        for s in item.get("reject_row_samples") or []:
+            if isinstance(s, dict):
+                samples.append(s)
+        for r in item.get("reject_row_ranges") or []:
+            if isinstance(r, dict):
+                ranges.append(r)
+
+    try:
+        delta = max(0, int(total_rows or 0) - int(rows_written or 0))
+    except Exception:
+        delta = 0
+
+    slim_samples: list[dict[str, Any]] = []
+    for s in samples[:5]:
+        slim_samples.append(
+            {
+                "seq_no": s.get("seq_no"),
+                "sheet": str(s.get("sheet") or ""),
+                "field": str(s.get("field") or ""),
+                "reason": str(s.get("reason") or ""),
+                "exception_type": str(s.get("exception_type") or ""),
+            }
+        )
+    slim_ranges: list[dict[str, Any]] = []
+    for r in ranges[:8]:
+        try:
+            slim_ranges.append(
+                {
+                    "seq_no_start": int(r.get("seq_no_start")),
+                    "seq_no_end": int(r.get("seq_no_end")),
+                    "reason": str(r.get("reason") or ""),
+                }
+            )
+        except Exception:
+            continue
+
+    return {
+        "rows_delta": delta,
+        "rows_dropped": max(0, dropped),
+        "rows_skipped_summary": max(0, skipped_summary),
+        "reject_sample_count": len(samples),
+        "reject_row_samples": slim_samples,
+        "reject_row_ranges": slim_ranges,
+    }
 
 
 def list_ods_inventory_overview(conn: Any, *, limit: int = 500) -> dict[str, Any]:
@@ -1047,6 +1166,11 @@ def list_ods_inventory_overview(conn: Any, *, limit: int = 500) -> dict[str, Any
             total_rows=total_rows,
             parquet_path_count=len(paths),
         )
+        gap_meta = _session_row_gap_meta(
+            detail_json=raw_detail,
+            total_rows=total_rows,
+            rows_written=rows_written,
+        )
 
         tt_set: set[str] = set()
         paths_by_tt: dict[str, int] = {}
@@ -1077,6 +1201,12 @@ def list_ods_inventory_overview(conn: Any, *, limit: int = 500) -> dict[str, Any
                 "file_count": file_count,
                 "total_rows": total_rows,
                 "rows_written": rows_written,
+                "rows_delta": int(gap_meta.get("rows_delta") or 0),
+                "rows_dropped": int(gap_meta.get("rows_dropped") or 0),
+                "rows_skipped_summary": int(gap_meta.get("rows_skipped_summary") or 0),
+                "reject_sample_count": int(gap_meta.get("reject_sample_count") or 0),
+                "reject_row_samples": list(gap_meta.get("reject_row_samples") or []),
+                "reject_row_ranges": list(gap_meta.get("reject_row_ranges") or []),
                 "success_count": success_count,
                 "fail_count": fail_count,
                 "warn_count": warn_count,
@@ -1198,6 +1328,12 @@ def list_ods_inventory_overview(conn: Any, *, limit: int = 500) -> dict[str, Any
                 "file_count": int(s.get("file_count") or 0),
                 "total_rows": int(s.get("total_rows") or 0),
                 "rows_written": int(s.get("rows_written") or 0),
+                "rows_delta": int(s.get("rows_delta") or 0),
+                "rows_dropped": int(s.get("rows_dropped") or 0),
+                "rows_skipped_summary": int(s.get("rows_skipped_summary") or 0),
+                "reject_sample_count": int(s.get("reject_sample_count") or 0),
+                "reject_row_samples": list(s.get("reject_row_samples") or []),
+                "reject_row_ranges": list(s.get("reject_row_ranges") or []),
                 "success_count": int(s.get("success_count") or 0),
                 "fail_count": int(s.get("fail_count") or 0),
                 "warn_count": int(s.get("warn_count") or 0),

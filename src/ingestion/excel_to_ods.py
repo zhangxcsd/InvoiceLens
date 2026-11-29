@@ -596,6 +596,62 @@ def _build_reject_summary(reject_rows: list[dict[str, Any]], sheet: str) -> tupl
     return reject_ranges, samples
 
 
+def _aggregate_sheet_rejects(
+    sheets_payload: list[dict[str, Any]],
+    *,
+    max_ranges: int = 50,
+    max_samples: int = 20,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """从各 Sheet 汇总拒收 ranges/samples，供文件级日志与 UI 核对。"""
+    ranges: list[dict[str, Any]] = []
+    samples: list[dict[str, Any]] = []
+    for sh in sheets_payload or []:
+        if not isinstance(sh, dict):
+            continue
+        for item in sh.get("reject_row_ranges") or []:
+            if isinstance(item, dict):
+                ranges.append(item)
+        for item in sh.get("reject_row_samples") or []:
+            if isinstance(item, dict):
+                samples.append(item)
+    return ranges[: max(0, int(max_ranges))], samples[: max(0, int(max_samples))]
+
+
+def _finalize_excel_parse_success(
+    *,
+    path: Path,
+    file_hash: str | None,
+    sheets_payload: list[dict[str, Any]],
+    total_valid_rows: int,
+    total_reject_rows: int,
+    total_summary_rows: int,
+) -> dict[str, Any]:
+    """
+    文件解析成功落盘前的统一回包：
+    - 读入行 = 有效 + 行级拒收 + 合计行静默跳过（便于读入/写出差额核对）
+    - 写出行 = 有效行
+    - 有行级拒收时状态为「警告」，并保留拒收样本
+    """
+    ranges, samples = _aggregate_sheet_rejects(sheets_payload)
+    reject_n = max(0, int(total_reject_rows))
+    summary_n = max(0, int(total_summary_rows))
+    valid_n = max(0, int(total_valid_rows))
+    return {
+        "file_name": path.name,
+        "source_excel_file": str(path),
+        "file_hash": file_hash,
+        "file_blocking": False,
+        "status": "成功" if reject_n == 0 else "警告",
+        "rows_loaded": valid_n + reject_n + summary_n,
+        "rows_written_ods": valid_n,
+        "rows_dropped_within_file": reject_n,
+        "rows_skipped_summary": summary_n,
+        "reject_row_ranges": ranges,
+        "reject_row_samples": samples,
+        "sheets": sheets_payload,
+    }
+
+
 def _match_target_sheet(sheet_name: str, target_sheet_keys: list[str] | None) -> bool:
     """
     目标 Sheet 判定：按 UI 选择的 SHEET_MAPPING key 列表做包含/精确匹配。
@@ -645,6 +701,7 @@ def _parse_excel_worker(excel_path: str, target_sheet_keys: list[str] | None = N
     any_target_blocking = False
     total_valid_rows = 0
     total_reject_rows = 0
+    total_summary_rows = 0
     for sheet_name in xls.sheet_names:
         if not _match_target_sheet(sheet_name, target_sheet_keys):
             continue
@@ -665,6 +722,7 @@ def _parse_excel_worker(excel_path: str, target_sheet_keys: list[str] | None = N
                         "valid_df": None,
                         "rows_loaded": 0,
                         "rows_written_ods": 0,
+                        "rows_skipped_summary": 0,
                         "reject_row_ranges": [],
                         "reject_row_samples": [],
                         "file_blocking": True,
@@ -685,6 +743,7 @@ def _parse_excel_worker(excel_path: str, target_sheet_keys: list[str] | None = N
                     "valid_df": None,
                     "rows_loaded": 0,
                     "rows_written_ods": 0,
+                    "rows_skipped_summary": 0,
                     "reject_row_ranges": [],
                     "reject_row_samples": [],
                     "file_blocking": True,
@@ -795,8 +854,10 @@ def _parse_excel_worker(excel_path: str, target_sheet_keys: list[str] | None = N
         if not _KEEP_EXCEL_SOURCE_COLUMNS:
             valid_df = _drop_redundant_source_columns(valid_df, field_cols, seq_col)
         raw_valid_df = raw_pdf.loc[valid_mask].copy() if raw_pdf is not None else None
+        summary_n = int(is_summary.sum())
         total_valid_rows += len(valid_df)
         total_reject_rows += int(reject_mask.sum())
+        total_summary_rows += summary_n
 
         sheets_payload.append(
             {
@@ -807,6 +868,7 @@ def _parse_excel_worker(excel_path: str, target_sheet_keys: list[str] | None = N
                 "raw_valid_df": raw_valid_df,
                 "rows_loaded": rows_loaded,
                 "rows_written_ods": len(valid_df),
+                "rows_skipped_summary": summary_n,
                 "reject_row_ranges": reject_ranges,
                 "reject_row_samples": reject_samples,
             }
@@ -823,6 +885,8 @@ def _parse_excel_worker(excel_path: str, target_sheet_keys: list[str] | None = N
             "exception_type": "NoTargetSheetsError",
             "rows_loaded": 0,
             "rows_written_ods": 0,
+            "rows_dropped_within_file": 0,
+            "rows_skipped_summary": 0,
             "sheets": [],
         }
 
@@ -836,8 +900,10 @@ def _parse_excel_worker(excel_path: str, target_sheet_keys: list[str] | None = N
             "status": "失败",
             "reason": "目标 Sheet 读取失败（整份 Excel 不写入）",
             "exception_type": "TargetSheetReadError",
-            "rows_loaded": total_reject_rows,
+            "rows_loaded": total_reject_rows + total_summary_rows,
             "rows_written_ods": 0,
+            "rows_dropped_within_file": total_reject_rows,
+            "rows_skipped_summary": total_summary_rows,
             "sheets": sheets_payload,
         }
 
@@ -850,22 +916,21 @@ def _parse_excel_worker(excel_path: str, target_sheet_keys: list[str] | None = N
             "status": "失败",
             "reason": "文件内无有效行",
             "exception_type": "NoValidRowsError",
-            "rows_loaded": total_reject_rows,
+            "rows_loaded": total_reject_rows + total_summary_rows,
             "rows_written_ods": 0,
+            "rows_dropped_within_file": total_reject_rows,
+            "rows_skipped_summary": total_summary_rows,
             "sheets": sheets_payload,
         }
 
-    return {
-        "file_name": path.name,
-        "source_excel_file": str(path),
-        "file_hash": file_hash,
-        "file_blocking": False,
-        "status": "成功" if total_reject_rows == 0 else "警告",
-        "rows_loaded": total_valid_rows + total_reject_rows,
-        "rows_written_ods": total_valid_rows,
-        "rows_dropped_within_file": total_reject_rows,
-        "sheets": sheets_payload,
-    }
+    return _finalize_excel_parse_success(
+        path=path,
+        file_hash=file_hash,
+        sheets_payload=sheets_payload,
+        total_valid_rows=total_valid_rows,
+        total_reject_rows=total_reject_rows,
+        total_summary_rows=total_summary_rows,
+    )
 
 
 # 第三级 Hive 分区目录名：必须使用与 Parquet **文件内业务列**不同的键名。
@@ -1132,6 +1197,7 @@ def load_excel_batch_to_ods(
         any_target_blocking = False
         total_valid_rows = 0
         total_reject_rows = 0
+        total_summary_rows = 0
 
         for sheet_name in xls.sheet_names:
             if not _match_target_sheet(sheet_name, target_keys):
@@ -1325,8 +1391,10 @@ def load_excel_batch_to_ods(
             if not _KEEP_EXCEL_SOURCE_COLUMNS:
                 valid_df = _drop_redundant_source_columns(valid_df, field_cols, seq_col)
             raw_valid_df = raw_pdf.loc[valid_mask].copy() if raw_pdf is not None else None
+            summary_n = int(is_summary.sum())
             total_valid_rows += len(valid_df)
             total_reject_rows += int(reject_mask.sum())
+            total_summary_rows += summary_n
 
             _emit_sheet_stage(
                 file_key=file_key,
@@ -1334,7 +1402,10 @@ def load_excel_batch_to_ods(
                 sheet=sheet_name,
                 stage="format_check",
                 state="pass",
-                message=f"valid={len(valid_df)} reject={int(reject_mask.sum())}",
+                message=(
+                    f"valid={len(valid_df)} reject={int(reject_mask.sum())} "
+                    f"summary_skip={summary_n}"
+                ),
                 rows_processed=rows_loaded,
                 rows_total=rows_loaded,
             )
@@ -1356,6 +1427,7 @@ def load_excel_batch_to_ods(
                     "raw_valid_df": raw_valid_df,
                     "rows_loaded": rows_loaded,
                     "rows_written_ods": len(valid_df),
+                    "rows_skipped_summary": summary_n,
                     "reject_row_ranges": reject_ranges,
                     "reject_row_samples": reject_samples,
                 }
@@ -1372,6 +1444,8 @@ def load_excel_batch_to_ods(
                 "exception_type": "NoTargetSheetsError",
                 "rows_loaded": 0,
                 "rows_written_ods": 0,
+                "rows_dropped_within_file": 0,
+                "rows_skipped_summary": 0,
                 "sheets": [],
             }
 
@@ -1384,8 +1458,10 @@ def load_excel_batch_to_ods(
                 "status": "失败",
                 "reason": "目标 Sheet 读取失败（整份 Excel 不写入）",
                 "exception_type": "TargetSheetReadError",
-                "rows_loaded": total_reject_rows,
+                "rows_loaded": total_reject_rows + total_summary_rows,
                 "rows_written_ods": 0,
+                "rows_dropped_within_file": total_reject_rows,
+                "rows_skipped_summary": total_summary_rows,
                 "sheets": sheets_payload,
             }
 
@@ -1398,24 +1474,21 @@ def load_excel_batch_to_ods(
                 "status": "失败" if target_keys is not None else "警告",
                 "reason": "目标 Sheet 无有效数据行",
                 "exception_type": "NoValidRowsError",
-                "rows_loaded": total_reject_rows,
+                "rows_loaded": total_reject_rows + total_summary_rows,
                 "rows_written_ods": 0,
+                "rows_dropped_within_file": total_reject_rows,
+                "rows_skipped_summary": total_summary_rows,
                 "sheets": sheets_payload,
             }
 
-        return {
-            "file_name": path.name,
-            "source_excel_file": str(path),
-            "file_hash": file_hash,
-            "file_blocking": False,
-            "status": "成功",
-            "rows_loaded": total_valid_rows + total_reject_rows,
-            "rows_written_ods": total_valid_rows,
-            "rows_dropped_within_file": total_reject_rows,
-            "reject_row_ranges": [],
-            "reject_row_samples": [],
-            "sheets": sheets_payload,
-        }
+        return _finalize_excel_parse_success(
+            path=path,
+            file_hash=file_hash,
+            sheets_payload=sheets_payload,
+            total_valid_rows=total_valid_rows,
+            total_reject_rows=total_reject_rows,
+            total_summary_rows=total_summary_rows,
+        )
 
     def _iter_parse_results() -> list[tuple[str, dict[str, Any]]]:
         if worker_count == 1:
@@ -1965,12 +2038,22 @@ def load_excel_batch_to_ods(
                         "rows_loaded": parse_result.get("rows_loaded", 0),
                         "rows_written_ods": parse_result.get("rows_written_ods", 0),
                         "rows_dropped_within_file": parse_result.get("rows_dropped_within_file", 0),
-                        "reject_row_ranges": file_reject_ranges,
-                        "reject_row_samples": file_reject_samples,
+                        "rows_skipped_summary": parse_result.get("rows_skipped_summary", 0),
+                        "reject_row_ranges": file_reject_ranges
+                        or list(parse_result.get("reject_row_ranges") or []),
+                        "reject_row_samples": file_reject_samples
+                        or list(parse_result.get("reject_row_samples") or []),
                         "written_parquet_files": written_files,
                         "written_raw_parquet_files": written_raw_files,
                     }
                 )
+                # 有行级拒收时强制「警告」，避免旧路径漏标
+                try:
+                    dropped_n = int(logs[-1].get("rows_dropped_within_file") or 0)
+                except Exception:
+                    dropped_n = 0
+                if dropped_n > 0 and str(logs[-1].get("status") or "") == "成功":
+                    logs[-1]["status"] = "警告"
                 written_parquet_paths.extend(written_files)
                 written_raw_parquet_paths.extend(written_raw_files)
                 total_rows += parse_result.get("rows_loaded", 0)

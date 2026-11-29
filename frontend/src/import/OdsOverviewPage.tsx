@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Card } from '../components/Card'
 import { zhCN as t } from '../copy/zh-CN'
 import {
   fetchOdsInventoryOverview,
+  postOdsOpenDir,
   type OdsInventoryKpi,
   type OdsInventoryReconcile,
   type OdsInventorySessionRow,
@@ -37,12 +38,48 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
-function KpiCell(props: { label: string; value: string; hint?: string }) {
-  return (
-    <div className="min-w-[6.5rem] flex-1 rounded border border-border-light bg-surface px-3 py-2">
+function KpiCell(props: {
+  label: string
+  value: string
+  hint?: string
+  onClick?: () => void
+  title?: string
+}) {
+  const clickable = typeof props.onClick === 'function'
+  const className = [
+    'min-w-[6.5rem] flex-1 rounded border border-border-light bg-surface px-3 py-2 text-left',
+    clickable
+      ? 'cursor-pointer transition-colors hover:border-accent/50 hover:bg-accent/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30'
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+
+  const body = (
+    <>
       <div className="text-il-meta text-text-3">{props.label}</div>
-      <div className="mt-0.5 text-il-card-title font-semibold tabular-nums text-text">{props.value}</div>
+      <div
+        className={`mt-0.5 text-il-card-title font-semibold tabular-nums ${
+          clickable ? 'text-accent' : 'text-text'
+        }`}
+      >
+        {props.value}
+      </div>
       {props.hint ? <div className="mt-0.5 text-il-meta text-text-3">{props.hint}</div> : null}
+    </>
+  )
+
+  if (clickable) {
+    return (
+      <button type="button" className={className} title={props.title} onClick={props.onClick}>
+        {body}
+      </button>
+    )
+  }
+
+  return (
+    <div className={className} title={props.title}>
+      {body}
     </div>
   )
 }
@@ -58,8 +95,15 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
   const [storage, setStorage] = useState<OdsInventoryStorage | null>(null)
   const [reconcile, setReconcile] = useState<OdsInventoryReconcile | null>(null)
   const [selectedTableType, setSelectedTableType] = useState<string | null>(null)
+  const [expandedDeltaKey, setExpandedDeltaKey] = useState<string | null>(null)
+  const [odsDirOpenState, setOdsDirOpenState] = useState<'idle' | 'busy' | 'fail'>('idle')
+  const [odsDirOpenError, setOdsDirOpenError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const seqRef = useRef(0)
+  const tableTypesSectionRef = useRef<HTMLDivElement | null>(null)
+  const sessionsSectionRef = useRef<HTMLDivElement | null>(null)
+  const highlightTimerRef = useRef<number | null>(null)
+  const openResetTimerRef = useRef<number | null>(null)
 
   const load = useCallback(async () => {
     const mySeq = ++seqRef.current
@@ -111,8 +155,59 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
           // ignore
         }
       }
+      if (highlightTimerRef.current != null) {
+        window.clearTimeout(highlightTimerRef.current)
+      }
+      if (openResetTimerRef.current != null) {
+        window.clearTimeout(openResetTimerRef.current)
+      }
     }
   }, [load])
+
+  const scrollToSection = useCallback((el: HTMLElement | null) => {
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    el.classList.add('ring-2', 'ring-accent/35', 'ring-offset-2', 'ring-offset-bg')
+    if (highlightTimerRef.current != null) {
+      window.clearTimeout(highlightTimerRef.current)
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      el.classList.remove('ring-2', 'ring-accent/35', 'ring-offset-2', 'ring-offset-bg')
+      highlightTimerRef.current = null
+    }, 1400)
+  }, [])
+
+  const openOdsDirInExplorer = useCallback(async () => {
+    if (!odsDir || odsDirOpenState === 'busy') return
+    setOdsDirOpenState('busy')
+    setOdsDirOpenError(null)
+    try {
+      const r = await postOdsOpenDir()
+      if (!r.ok) {
+        setOdsDirOpenState('fail')
+        setOdsDirOpenError(r.error?.message || ui.odsDirOpenFailed)
+        if (openResetTimerRef.current != null) {
+          window.clearTimeout(openResetTimerRef.current)
+        }
+        openResetTimerRef.current = window.setTimeout(() => {
+          setOdsDirOpenState('idle')
+          openResetTimerRef.current = null
+        }, 2400)
+        return
+      }
+      setOdsDirOpenState('idle')
+    } catch (e) {
+      setOdsDirOpenState('fail')
+      setOdsDirOpenError(e instanceof Error ? e.message : ui.odsDirOpenFailed)
+      if (openResetTimerRef.current != null) {
+        window.clearTimeout(openResetTimerRef.current)
+      }
+      openResetTimerRef.current = window.setTimeout(() => {
+        setOdsDirOpenState('idle')
+        openResetTimerRef.current = null
+      }, 2400)
+    }
+  }, [odsDir, odsDirOpenState, ui.odsDirOpenFailed])
 
   const filteredSessions = useMemo(() => {
     if (!selectedTableType) return sessions
@@ -155,6 +250,36 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
     navigateWithQuery(props.onNav, 'import_wizard_history', {
       batch_id: s.batch_id,
     })
+  }
+
+  const sessionRowKey = (s: OdsInventorySessionRow) => `${s.batch_id}::${s.session_id}`
+
+  const formatRowsDeltaHint = (s: OdsInventorySessionRow): string => {
+    const delta = Math.max(0, Number(s.rows_delta) || 0)
+    if (delta <= 0) return ui.colRowsDeltaTitle
+    const dropped = Math.max(0, Number(s.rows_dropped) || 0)
+    const summary = Math.max(0, Number(s.rows_skipped_summary) || 0)
+    const samples = Math.max(0, Number(s.reject_sample_count) || s.reject_row_samples?.length || 0)
+    if (dropped > 0 && summary > 0) {
+      return ui.rowsDeltaHintMixed
+        .replace('{drop}', formatInt(dropped))
+        .replace('{summary}', formatInt(summary))
+    }
+    if (dropped > 0 && samples > 0) {
+      return ui.rowsDeltaHintReject.replace('{n}', formatInt(dropped))
+    }
+    if (summary > 0 && summary >= delta && samples <= 0) {
+      return ui.rowsDeltaHintSummary.replace('{n}', formatInt(summary))
+    }
+    if (samples <= 0) {
+      return ui.rowsDeltaHintNoSample.replace('{n}', formatInt(delta))
+    }
+    return ui.rowsDeltaHintGeneric.replace('{n}', formatInt(delta))
+  }
+
+  const toggleDeltaExpand = (s: OdsInventorySessionRow) => {
+    const key = sessionRowKey(s)
+    setExpandedDeltaKey((prev) => (prev === key ? null : key))
   }
 
   const reconcileIssues = useMemo(() => {
@@ -207,34 +332,59 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
       <Card title={ui.kpiTitle} compact>
         {kpi ? (
           <div className="flex flex-wrap gap-2">
-            <KpiCell label={ui.kpiBatches} value={formatInt(kpi.batch_count)} />
+            <KpiCell
+              label={ui.kpiBatches}
+              value={formatInt(kpi.batch_count)}
+              title={ui.kpiGoSessionsTitle}
+              onClick={() => scrollToSection(sessionsSectionRef.current)}
+            />
             <KpiCell
               label={ui.kpiSessions}
               value={formatInt(kpi.session_count)}
               hint={ui.kpiSessionsWithPq.replace('{n}', formatInt(kpi.sessions_with_parquet))}
+              title={ui.kpiGoSessionsTitle}
+              onClick={() => scrollToSection(sessionsSectionRef.current)}
             />
-            <KpiCell label={ui.kpiTableTypes} value={formatInt(kpi.table_type_count)} />
+            <KpiCell
+              label={ui.kpiTableTypes}
+              value={formatInt(kpi.table_type_count)}
+              title={ui.kpiGoTableTypesTitle}
+              onClick={() => scrollToSection(tableTypesSectionRef.current)}
+            />
             <KpiCell label={ui.kpiTotalRows} value={formatInt(kpi.total_rows)} />
             <KpiCell label={ui.kpiRowsWritten} value={formatInt(kpi.rows_written)} />
-            <KpiCell label={ui.kpiParquetPaths} value={formatInt(kpi.parquet_path_count)} />
             <KpiCell label={ui.kpiFiles} value={formatInt(kpi.file_count)} />
             <KpiCell
-              label={ui.kpiDiskBytes}
-              value={storage?.total_bytes_label || formatBytes(kpi.disk_bytes)}
-              hint={
-                storage?.exists === false
-                  ? ui.storageMissingDir
-                  : ui.kpiDiskParquet + ' ' + formatInt(kpi.disk_parquet_count)
-              }
+              label={ui.kpiLatest}
+              value={formatLoadTime(kpi.latest_load_time)}
+              title={ui.kpiGoSessionsTitle}
+              onClick={() => scrollToSection(sessionsSectionRef.current)}
             />
-            <KpiCell label={ui.kpiLatest} value={formatLoadTime(kpi.latest_load_time)} />
           </div>
         ) : (
           <p className="text-il-meta text-text-3">{busy ? ui.loading : ui.emptyKpi}</p>
         )}
-        <p className="mt-2 break-all text-il-meta text-text-3">
-          {ui.odsDirLabel}：{odsDir || ui.odsDirUnknown}
-        </p>
+        <div className="mt-2 flex flex-wrap items-start gap-x-2 gap-y-1 text-il-meta text-text-3">
+          <span className="shrink-0">{ui.odsDirLabel}：</span>
+          <span className="min-w-0 break-all">{odsDir || ui.odsDirUnknown}</span>
+          {odsDir ? (
+            <button
+              type="button"
+              className="shrink-0 text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-60 disabled:no-underline"
+              disabled={odsDirOpenState === 'busy'}
+              onClick={() => void openOdsDirInExplorer()}
+            >
+              {odsDirOpenState === 'busy'
+                ? ui.odsDirOpening
+                : odsDirOpenState === 'fail'
+                  ? ui.odsDirOpenFailed
+                  : ui.odsDirOpenExplorer}
+            </button>
+          ) : null}
+        </div>
+        {odsDirOpenError ? (
+          <p className="mt-1 text-il-meta text-warn">{odsDirOpenError}</p>
+        ) : null}
         {kpi?.truncated ? (
           <p className="mt-1 text-il-meta text-warn">
             {ui.truncatedHint
@@ -310,6 +460,7 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
         ) : null}
       </Card>
 
+      <div ref={tableTypesSectionRef} className="rounded-[10px] scroll-mt-3">
       <Card title={ui.tableTypesTitle} compact>
         <p className="mb-2 text-il-meta text-text-3">{ui.tableTypesHint}</p>
         {tableTypes.length === 0 ? (
@@ -363,8 +514,9 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
           </div>
         )}
       </Card>
+      </div>
 
-      <div>
+      <div ref={sessionsSectionRef} className="rounded-[10px] scroll-mt-3">
         <Card title={ui.sessionsTitle} compact>
           <p className="mb-2 text-il-meta text-text-3">{ui.sessionsHint}</p>
           <div className="mb-2 min-h-[3.25rem]">
@@ -413,6 +565,12 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
                     </th>
                     <th className="px-2 py-1.5 font-medium tabular-nums">{ui.colRows}</th>
                     <th className="px-2 py-1.5 font-medium tabular-nums">{ui.colRowsWritten}</th>
+                    <th
+                      className="px-2 py-1.5 font-medium tabular-nums"
+                      title={ui.colRowsDeltaTitle}
+                    >
+                      {ui.colRowsDelta}
+                    </th>
                     <th className="px-2 py-1.5 font-medium tabular-nums">{ui.colFiles}</th>
                     <th
                       className="px-2 py-1.5 font-medium tabular-nums"
@@ -424,61 +582,157 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredSessions.map((s) => (
-                    <tr
-                      key={`${s.batch_id}::${s.session_id}`}
-                      className="border-b border-border-light/80 text-text-2"
-                    >
-                      <td
-                        className="max-w-[16rem] truncate px-2 py-1.5 font-mono text-[12px] text-text"
-                        title={s.session_id}
-                      >
-                        {s.session_id || '—'}
-                      </td>
-                      <td
-                        className="max-w-[12rem] truncate px-2 py-1.5 font-mono text-[12px]"
-                        title={s.batch_id}
-                      >
-                        {s.batch_id}
-                      </td>
-                      <td className="whitespace-nowrap px-2 py-1.5">{formatLoadTime(s.load_time)}</td>
-                      <td
-                        className="min-w-[7.5rem] px-2 py-1.5 tabular-nums"
-                        title={
-                          selectedTableType
-                            ? ui.colSessionPathsFilteredTitle
-                            : ui.colSessionPathsTitle
-                        }
-                      >
-                        {formatSessionPathsCell(s)}
-                      </td>
-                      <td className="px-2 py-1.5 tabular-nums">{formatInt(s.total_rows)}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{formatInt(s.rows_written)}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{formatInt(s.file_count)}</td>
-                      <td className="px-2 py-1.5 tabular-nums" title={s.table_types.join(', ')}>
-                        {formatInt(s.table_type_count)}
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <button
-                            type="button"
-                            className="text-accent hover:underline disabled:cursor-not-allowed disabled:text-text-3 disabled:no-underline"
-                            disabled={!s.session_id}
-                            onClick={() => openSessionPreview(s)}
+                  {filteredSessions.map((s) => {
+                    const rowKey = sessionRowKey(s)
+                    const delta = Math.max(0, Number(s.rows_delta) || 0)
+                    const deltaHint = formatRowsDeltaHint(s)
+                    const expanded = expandedDeltaKey === rowKey
+                    const samples = Array.isArray(s.reject_row_samples) ? s.reject_row_samples : []
+                    const sampleCount = Math.max(
+                      0,
+                      Number(s.reject_sample_count) || samples.length || 0,
+                    )
+                    const summaryOnly =
+                      delta > 0 &&
+                      sampleCount <= 0 &&
+                      Number(s.rows_skipped_summary) > 0 &&
+                      Number(s.rows_skipped_summary) >= delta
+                    return (
+                      <Fragment key={rowKey}>
+                        <tr className="border-b border-border-light/80 text-text-2">
+                          <td
+                            className="max-w-[16rem] truncate px-2 py-1.5 font-mono text-[12px] text-text"
+                            title={s.session_id}
                           >
-                            {ui.openPreview}
-                          </button>
-                          <button
-                            type="button"
-                            className="text-accent hover:underline"
-                            onClick={() => openSessionLedger(s)}
+                            {s.session_id || '—'}
+                          </td>
+                          <td
+                            className="max-w-[12rem] truncate px-2 py-1.5 font-mono text-[12px]"
+                            title={s.batch_id}
                           >
-                            {ui.openLedger}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                            {s.batch_id}
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-1.5">
+                            {formatLoadTime(s.load_time)}
+                          </td>
+                          <td
+                            className="min-w-[7.5rem] px-2 py-1.5 tabular-nums"
+                            title={
+                              selectedTableType
+                                ? ui.colSessionPathsFilteredTitle
+                                : ui.colSessionPathsTitle
+                            }
+                          >
+                            {formatSessionPathsCell(s)}
+                          </td>
+                          <td className="px-2 py-1.5 tabular-nums">{formatInt(s.total_rows)}</td>
+                          <td className="px-2 py-1.5 tabular-nums">{formatInt(s.rows_written)}</td>
+                          <td className="px-2 py-1.5 tabular-nums" title={deltaHint}>
+                            {delta > 0 ? (
+                              <button
+                                type="button"
+                                className="text-warn hover:underline"
+                                title={deltaHint}
+                                aria-expanded={expanded}
+                                onClick={() => toggleDeltaExpand(s)}
+                              >
+                                {formatInt(delta)}
+                                <span className="ml-1 font-normal">
+                                  {expanded ? ui.rowsDeltaCollapse : ui.rowsDeltaExpand}
+                                </span>
+                              </button>
+                            ) : (
+                              <span className="text-text-3">{ui.rowsDeltaNone}</span>
+                            )}
+                          </td>
+                          <td className="px-2 py-1.5 tabular-nums">{formatInt(s.file_count)}</td>
+                          <td
+                            className="px-2 py-1.5 tabular-nums"
+                            title={s.table_types.join(', ')}
+                          >
+                            {formatInt(s.table_type_count)}
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <button
+                                type="button"
+                                className="text-accent hover:underline disabled:cursor-not-allowed disabled:text-text-3 disabled:no-underline"
+                                disabled={!s.session_id}
+                                onClick={() => openSessionPreview(s)}
+                              >
+                                {ui.openPreview}
+                              </button>
+                              <button
+                                type="button"
+                                className="text-accent hover:underline"
+                                onClick={() => openSessionLedger(s)}
+                              >
+                                {ui.openLedger}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                        {expanded ? (
+                          <tr className="border-b border-border-light/80 bg-warn/5">
+                            <td colSpan={10} className="px-2 py-2">
+                              <div className="space-y-1.5 text-il-meta text-text-2">
+                                <div className="font-medium text-text">{ui.rowsDeltaPanelTitle}</div>
+                                <p className="text-text-3">{deltaHint}</p>
+                                {samples.length > 0 ? (
+                                  <div className="overflow-x-auto">
+                                    <table className="w-full min-w-[28rem] border-collapse">
+                                      <thead>
+                                        <tr className="border-b border-border-light text-left text-text-3">
+                                          <th className="px-1.5 py-1 font-medium">
+                                            {ui.rowsDeltaSampleSeq}
+                                          </th>
+                                          <th className="px-1.5 py-1 font-medium">
+                                            {ui.rowsDeltaSampleSheet}
+                                          </th>
+                                          <th className="px-1.5 py-1 font-medium">
+                                            {ui.rowsDeltaSampleField}
+                                          </th>
+                                          <th className="px-1.5 py-1 font-medium">
+                                            {ui.rowsDeltaSampleReason}
+                                          </th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {samples.map((sample, idx) => (
+                                          <tr
+                                            key={`${rowKey}::sample::${idx}`}
+                                            className="border-b border-border-light/60"
+                                          >
+                                            <td className="px-1.5 py-1 tabular-nums">
+                                              {sample.seq_no == null || sample.seq_no === ''
+                                                ? '—'
+                                                : String(sample.seq_no)}
+                                            </td>
+                                            <td className="px-1.5 py-1">{sample.sheet || '—'}</td>
+                                            <td className="px-1.5 py-1 font-mono text-[12px]">
+                                              {sample.field || '—'}
+                                            </td>
+                                            <td className="px-1.5 py-1">{sample.reason || '—'}</td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                    {sampleCount > samples.length ? (
+                                      <p className="mt-1 text-text-3">{ui.rowsDeltaMoreSamples}</p>
+                                    ) : null}
+                                  </div>
+                                ) : summaryOnly ? (
+                                  <p className="text-text-3">{ui.rowsDeltaSummaryOnlyBody}</p>
+                                ) : (
+                                  <p className="text-text-3">{ui.rowsDeltaNoSampleBody}</p>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ) : null}
+                      </Fragment>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>

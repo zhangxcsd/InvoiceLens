@@ -5235,6 +5235,24 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if path == "/api/ods-preview/open-dir":
+            # 只打开本机生效的 ODS 根目录，不接受客户端任意路径
+            try:
+                from src.local_api.ods_preview import open_ods_dir_in_explorer
+
+                payload = open_ods_dir_in_explorer()
+            except Exception as exc:
+                payload = {
+                    "ok": False,
+                    "error": {
+                        "message": "打开落盘根目录失败",
+                        "exception_type": type(exc).__name__,
+                        "detail": str(exc),
+                    },
+                }
+            self._send(200 if payload.get("ok") else 400, payload)
+            return
+
         if path == "/api/ods-preview/delete":
             body = self._read_json()
             scope = str(body.get("scope") or "").strip().lower()
