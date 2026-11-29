@@ -869,11 +869,6 @@ export const zhCN = {
     apiListEmptyHint: '本地库中暂无导入日志。请先在「数据导入」完成导入，或确认本地 API 与 DuckDB 已就绪后点击刷新。',
     emptyBodyAfterError:
       '请检查：1）本地 API 是否已启动（如 dev.bat api），且工作目录为仓库根目录；2）data/database/warehouse.duckdb 是否被 DBeaver、另一个 Python/Streamlit 进程占用（关闭或结束进程后重试）；3）已安装 duckdb Python 包。刷新后红字错误会附带具体异常类型与原因。',
-    footerHint:
-      '说明：本页管理 Excel→ODS 落盘资产。动作台账请看「历史导入」；ODS→DWD 加工请看数据工厂「历史批次记录」或「ODS→DWD」。',
-    linkUpload: '返回数据导入',
-    linkLedger: '历史导入',
-    linkHistory: '历史批次记录（ODS→DWD）',
     deleteSessionBtn: '删除此导入会话',
     deleteBatchBtn: '删除整个批次',
     deleteSessionSessionsInBatch: '该批次在列表中共有 {n} 条导入会话。',

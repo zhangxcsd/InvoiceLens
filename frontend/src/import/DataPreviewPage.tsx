@@ -897,33 +897,6 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
             </>
           )}
 
-          <div className="shrink-0 rounded-[8px] border border-border-light bg-[#fafbfc] px-3 py-2.5 text-il-meta leading-relaxed text-text-2">
-            {t.dataPreviewUi.footerHint}
-          </div>
-          <div className="mt-3 flex shrink-0 flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => props.onNav('import_wizard_upload')}
-              className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
-            >
-              {t.dataPreviewUi.linkUpload}
-            </button>
-            <button
-              type="button"
-              onClick={() => props.onNav('import_wizard_history')}
-              className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
-            >
-              {t.dataPreviewUi.linkLedger}
-            </button>
-            <button
-              type="button"
-              onClick={() => props.onNav('import_history')}
-              className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
-            >
-              {t.dataPreviewUi.linkHistory}
-            </button>
-          </div>
-
           {deleteDialog ? (
             <div
               className="fixed inset-0 z-[100] flex items-center justify-center bg-black/45 p-4"
