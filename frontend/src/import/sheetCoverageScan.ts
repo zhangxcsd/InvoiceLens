@@ -1,4 +1,6 @@
 import type { PickedExcel } from '../components/UploadZone'
+import { queueExcelName } from '../components/UploadZone'
+import { postSheetCoverage } from '../config/localApi'
 import { sheetNameMatchesTarget } from './formatPrecheckInvoice'
 
 export type FileSheetCoverageDetail = {
@@ -22,6 +24,45 @@ export type AggregatedSheetCoverage = {
 
 function sortZh(a: string, b: string): number {
   return a.localeCompare(b, 'zh-CN')
+}
+
+function emptyHits(keys: string[]): Record<string, string[]> {
+  return Object.fromEntries(keys.map((k) => [k, []]))
+}
+
+function finalizeAggregate(
+  keys: string[],
+  perFile: FileSheetCoverageDetail[],
+): AggregatedSheetCoverage {
+  const globalSets: Record<string, Set<string>> = {}
+  for (const k of keys) globalSets[k] = new Set()
+
+  const globalUnmatched: { file: string; sheet: string }[] = []
+
+  for (const d of perFile) {
+    if (!d.ok) continue
+    for (const [k, names] of Object.entries(d.hitsByKey)) {
+      const s = globalSets[k]
+      if (!s) continue
+      for (const n of names) s.add(n)
+    }
+    for (const sn of d.unmatchedInFile) {
+      globalUnmatched.push({ file: d.fileName, sheet: sn })
+    }
+  }
+
+  globalUnmatched.sort((a, b) => {
+    const c = a.file.localeCompare(b.file, 'zh-CN')
+    if (c !== 0) return c
+    return a.sheet.localeCompare(b.sheet, 'zh-CN')
+  })
+
+  const globalHitsByKey: Record<string, string[]> = {}
+  for (const k of keys) {
+    globalHitsByKey[k] = [...globalSets[k]!].sort(sortZh)
+  }
+
+  return { perFile, globalHitsByKey, globalUnmatched }
 }
 
 /**
@@ -105,6 +146,7 @@ export async function scanOneWorkbookSheetCoverage(
 
 /**
  * 对队列内全部 Excel 做工作表覆盖扫描并汇总（全局视角：类型 → 实际表名；未识别表按文件列出）。
+ * 浏览器 File 队列：前端 SheetJS 轻量读取；本机路径队列请用 `aggregateSheetCoverageByPath`。
  */
 export async function aggregateSheetCoverage(
   queue: PickedExcel[],
@@ -120,11 +162,11 @@ export async function aggregateSheetCoverage(
     const file = row.file
     if (!file) {
       perFile.push({
-        fileName: row.absolutePath || row.pathLabel || `file-${i + 1}`,
+        fileName: queueExcelName(row) || row.absolutePath || row.pathLabel || `file-${i + 1}`,
         ok: false,
-        error: '本机路径队列无浏览器 File，无法在浏览器内扫描工作表',
+        error: '无浏览器 File，请改用本机 API 路径扫描',
         allSheetNames: [],
-        hitsByKey: Object.fromEntries(keys.map((k) => [k, []])),
+        hitsByKey: emptyHits(keys),
         unmatchedInFile: [],
       })
       onProgress?.(i + 1, total)
@@ -134,33 +176,95 @@ export async function aggregateSheetCoverage(
     onProgress?.(i + 1, total)
   }
 
-  const globalSets: Record<string, Set<string>> = {}
-  for (const k of keys) globalSets[k] = new Set()
+  return finalizeAggregate(keys, perFile)
+}
 
-  const globalUnmatched: { file: string; sheet: string }[] = []
+/**
+ * 本机绝对路径队列：经本地 API `/api/sheet-coverage` 按路径扫描工作表标签（不上传副本）。
+ * 逐文件请求以便前端展示进度；与浏览器侧 `aggregateSheetCoverage` 产出形状一致。
+ */
+export async function aggregateSheetCoverageByPath(
+  queue: PickedExcel[],
+  knownSheetKeys: string[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<AggregatedSheetCoverage> {
+  const keys = knownSheetKeys.map((k) => String(k).trim()).filter(Boolean)
+  const perFile: FileSheetCoverageDetail[] = []
+  const total = queue.length
 
-  for (const d of perFile) {
-    if (!d.ok) continue
-    for (const [k, names] of Object.entries(d.hitsByKey)) {
-      const s = globalSets[k]
-      if (!s) continue
-      for (const n of names) s.add(n)
+  for (let i = 0; i < total; i++) {
+    const row = queue[i]!
+    const name = queueExcelName(row) || `file-${i + 1}`
+    const abs = (row.absolutePath ?? '').trim()
+    if (!abs) {
+      perFile.push({
+        fileName: name,
+        ok: false,
+        error: '缺少本机绝对路径',
+        allSheetNames: [],
+        hitsByKey: emptyHits(keys),
+        unmatchedInFile: [],
+      })
+      onProgress?.(i + 1, total)
+      continue
     }
-    for (const sn of d.unmatchedInFile) {
-      globalUnmatched.push({ file: d.fileName, sheet: sn })
+
+    try {
+      const res = await postSheetCoverage({
+        paths: [abs],
+        knownSheetKeys: keys,
+        pathLabels: [row.pathLabel || name],
+      })
+      if (!res.ok) {
+        perFile.push({
+          fileName: name,
+          ok: false,
+          error: res.error?.message || '本机 Sheet 覆盖扫描失败',
+          allSheetNames: [],
+          hitsByKey: emptyHits(keys),
+          unmatchedInFile: [],
+        })
+      } else {
+        const one = res.per_file?.[0]
+        if (!one) {
+          perFile.push({
+            fileName: name,
+            ok: false,
+            error: '本机 API 未返回文件结果',
+            allSheetNames: [],
+            hitsByKey: emptyHits(keys),
+            unmatchedInFile: [],
+          })
+        } else {
+          const hitsRaw = one.hits_by_key || {}
+          const hitsByKey: Record<string, string[]> = emptyHits(keys)
+          for (const k of keys) {
+            const arr = hitsRaw[k]
+            hitsByKey[k] = Array.isArray(arr) ? [...arr].sort(sortZh) : []
+          }
+          perFile.push({
+            fileName: String(one.file_name || name),
+            ok: one.ok === true,
+            error: one.ok === true ? undefined : one.error || '扫描失败',
+            allSheetNames: [...(one.all_sheet_names || [])],
+            hitsByKey,
+            unmatchedInFile: [...(one.unmatched_in_file || [])].sort(sortZh),
+          })
+        }
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      perFile.push({
+        fileName: name,
+        ok: false,
+        error: `本机 Sheet 覆盖扫描异常：${msg}`,
+        allSheetNames: [],
+        hitsByKey: emptyHits(keys),
+        unmatchedInFile: [],
+      })
     }
+    onProgress?.(i + 1, total)
   }
 
-  globalUnmatched.sort((a, b) => {
-    const c = a.file.localeCompare(b.file, 'zh-CN')
-    if (c !== 0) return c
-    return a.sheet.localeCompare(b.sheet, 'zh-CN')
-  })
-
-  const globalHitsByKey: Record<string, string[]> = {}
-  for (const k of keys) {
-    globalHitsByKey[k] = [...globalSets[k]!].sort(sortZh)
-  }
-
-  return { perFile, globalHitsByKey, globalUnmatched }
+  return finalizeAggregate(keys, perFile)
 }

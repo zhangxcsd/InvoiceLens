@@ -576,22 +576,28 @@ export const zhCN = {
     formatCheckQueueOverUploadCap: '≥单文件上限（{mb}MB）：{count} 个',
     formatPrecheckSectionTitle: '运行格式预检',
     formatPrecheckSectionDesc:
-      '按映射中全部 Sheet 类型对照表头与结构（表头可读性、必要 Sheet、标准字段缺项等）。点击下方按钮开始；本机路径队列由本地 API 检测。',
+      '按映射中全部 Sheet 类型对照表头与结构（表头可读性、必要 Sheet、标准字段缺项等）。本机路径队列由本地 API 检测。格式预检不做「类型 → 实际表名」汇总；类型覆盖请用上方「Sheet 类型覆盖分析」。',
     queueFolderSource: '来源文件夹：{folder}（本批纳入 {count} 个 Excel）',
     queueFolderSources: '来源文件夹：{folders}（本批纳入 {count} 个 Excel）',
     queueFolderUnknown: '已选文件来自文件夹选择或拖入（浏览器仅能显示相对路径，见各行右侧）',
     formatCheckParamsCard: '检测参数（单文件上限与目标 Sheet）',
     /** Sheet 覆盖分析（格式预检页主能力） */
     sheetCoverageCardTitle: 'Sheet 类型覆盖分析',
-    sheetCoverageCardDesc:
-      '按 config/sheet_mapping.yaml 中的全部类型 key，对当前队列内每个工作簿扫描工作表标签：汇总「类型 → 实际表名」，并标出未命中任何类型的物理表，便于补全映射配置。',
+    /** 默认一行摘要；完整职责说明见 sheetCoverageCardHelp */
+    sheetCoverageCardDesc: '按 sheet_mapping 对照队列中的实际工作表名；本机路径走本地 API。',
+    sheetCoverageCardHelpLabel: '说明',
+    sheetCoverageCardHelp:
+      '按 config/sheet_mapping.yaml 中的全部类型 key，扫描工作表标签：汇总「类型 → 实际表名」，并标出未命中任何类型的物理表，便于补全映射配置。本机路径队列由本地 API 按路径轻量读取（不上传、不读表头）；与下方「格式预检」职责不同——预检查结构/字段能否导入，本卡片查类型映射覆盖。',
     sheetCoverageScanButton: '扫描当前队列中的工作表',
     sheetCoverageScanning: '扫描中…',
     /** Sheet 覆盖扫描逐文件进度 */
     sheetCoverageScanningWithProgress: '扫描中 {done}/{total}',
     sheetCoverageNeedQueue: '请先加入至少一个 Excel 文件。',
-    sheetCoveragePathQueueHint:
-      '本机路径队列暂不支持浏览器端 Sheet 覆盖扫描；请使用下方「运行格式预检」由本地 API 校验，或改用浏览器选文件（会上传副本）后再扫描。',
+    /** 队列既无绝对路径也无浏览器 File 时 */
+    sheetCoverageNeedPathOrFile:
+      '队列文件缺少本机绝对路径，且无浏览器 File，无法扫描。请用本机目录扫描，或改用浏览器选文件。',
+    /** 本机路径队列按钮旁短提示；详细说明见上方「说明」 */
+    sheetCoveragePathQueueHint: '本机路径：本地 API 直读（不上传）。',
     sheetCoverageByType: '已知类型（YAML / sheet_mapping）与实际工作表名',
     sheetCoverageMultiMatchHint:
       '同一物理表名可能出现在多行：工作表标签同时命中多个类型 key 的「包含」规则时，与导入链路的表类型判定一致。',
@@ -636,7 +642,7 @@ export const zhCN = {
     formatCheckYamlHelp:
       '可将表头与建议英文 key 写入 config/field_mapping.yaml 的 sheet_header_slugs，或对样例目录运行 tools/sync_sheet_block_from_samples.py。',
     formatIdleHint:
-      '队列就绪后点击「运行格式预检」（不会自动开始）。预检范围默认为 sheet_mapping 中的全部类型；未通过时仍可查看上方覆盖分析。',
+      '队列就绪后点击「运行格式预检」（不会自动开始）。预检查结构与字段，范围默认为 sheet_mapping 全部类型；类型→表名覆盖请单独点上方「扫描当前队列中的工作表」。',
     startImport: '开始导入',
     startImportNeedFormat: '请先通过格式检测',
     /** 已通过检测但目标 Sheet 与检测时不一致（或超出已检测范围） */

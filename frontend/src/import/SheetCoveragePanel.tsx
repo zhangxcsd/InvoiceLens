@@ -2,7 +2,11 @@ import { useEffect, useMemo, useState } from 'react'
 import { Card } from '../components/Card'
 import { queueExcelName, queueExcelSize, type PickedExcel } from '../components/UploadZone'
 import { zhCN as t } from '../copy/zh-CN'
-import { aggregateSheetCoverage, type AggregatedSheetCoverage } from './sheetCoverageScan'
+import {
+  aggregateSheetCoverage,
+  aggregateSheetCoverageByPath,
+  type AggregatedSheetCoverage,
+} from './sheetCoverageScan'
 import { isPathDirectQueue } from '../components/UploadZone'
 
 export function SheetCoveragePanel(props: {
@@ -15,6 +19,7 @@ export function SheetCoveragePanel(props: {
   const [scanProgress, setScanProgress] = useState<{ done: number; total: number } | null>(null)
   const [result, setResult] = useState<AggregatedSheetCoverage | null>(null)
   const [scanError, setScanError] = useState<string | null>(null)
+  const [helpOpen, setHelpOpen] = useState(false)
   const pathMode = isPathDirectQueue(queue)
 
   const queueSig = queue
@@ -29,8 +34,9 @@ export function SheetCoveragePanel(props: {
 
   const runScan = async () => {
     if (queue.length === 0 || disabled || scanning) return
-    if (pathMode || queue.some((r) => !r.file)) {
-      setScanError(t.importUpload.sheetCoveragePathQueueHint)
+    const usePathApi = pathMode || queue.every((r) => Boolean((r.absolutePath ?? '').trim()))
+    if (!usePathApi && queue.some((r) => !r.file)) {
+      setScanError(t.importUpload.sheetCoverageNeedPathOrFile)
       return
     }
     const total = queue.length
@@ -38,9 +44,13 @@ export function SheetCoveragePanel(props: {
     setScanError(null)
     setScanProgress({ done: 0, total })
     try {
-      const agg = await aggregateSheetCoverage(queue, knownSheetKeys, (done, tot) => {
-        setScanProgress({ done, total: tot })
-      })
+      const agg = usePathApi
+        ? await aggregateSheetCoverageByPath(queue, knownSheetKeys, (done, tot) => {
+            setScanProgress({ done, total: tot })
+          })
+        : await aggregateSheetCoverage(queue, knownSheetKeys, (done, tot) => {
+            setScanProgress({ done, total: tot })
+          })
       setResult(agg)
     } catch (e) {
       setScanError(e instanceof Error ? e.message : String(e))
@@ -59,9 +69,26 @@ export function SheetCoveragePanel(props: {
 
   return (
     <Card title={t.importUpload.sheetCoverageCardTitle} className="mb-4 shrink-0">
-      <p className="mb-3 text-il-meta leading-relaxed text-text-3">{t.importUpload.sheetCoverageCardDesc}</p>
+      <div className="mb-3">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <p className="m-0 text-il-meta leading-snug text-text-3">{t.importUpload.sheetCoverageCardDesc}</p>
+          <button
+            type="button"
+            className="border-0 bg-transparent p-0 text-il-meta font-medium text-accent hover:underline"
+            aria-expanded={helpOpen}
+            onClick={() => setHelpOpen((v) => !v)}
+          >
+            {t.importUpload.sheetCoverageCardHelpLabel}
+          </button>
+        </div>
+        {helpOpen ? (
+          <div className="mt-1.5 w-full rounded-md border border-border-light bg-[#fafbfc] px-2.5 py-2 text-il-meta leading-relaxed text-text-3">
+            {t.importUpload.sheetCoverageCardHelp}
+          </div>
+        ) : null}
+      </div>
 
-      <div className="mb-4 flex flex-wrap items-center gap-2">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
         <button
           type="button"
           disabled={queue.length === 0 || disabled || scanning}
@@ -79,6 +106,8 @@ export function SheetCoveragePanel(props: {
         </button>
         {queue.length === 0 ? (
           <span className="text-il-meta text-text-3">{t.importUpload.sheetCoverageNeedQueue}</span>
+        ) : pathMode ? (
+          <span className="text-il-meta text-text-3">{t.importUpload.sheetCoveragePathQueueHint}</span>
         ) : null}
       </div>
 
@@ -89,17 +118,17 @@ export function SheetCoveragePanel(props: {
       ) : null}
 
       {result ? (
-        <div className="space-y-4">
+        <div className="space-y-3">
           <div>
-            <div className="mb-2 text-il-btn font-semibold text-text">{t.importUpload.sheetCoverageByType}</div>
-            <div className="max-h-[min(52vh,420px)] overflow-auto rounded-[8px] border border-border-light">
+            <div className="mb-1.5 text-il-btn font-semibold text-text">{t.importUpload.sheetCoverageByType}</div>
+            <div className="max-h-[min(40vh,320px)] overflow-auto rounded-[8px] border border-border-light">
               <table className="w-full min-w-[520px] border-collapse text-left text-[12px]">
                 <thead className="sticky top-0 z-[1] bg-[#f5f8fc] text-text-2">
                   <tr>
-                    <th className="border-b border-border-light px-2.5 py-2 font-medium">
+                    <th className="border-b border-border-light px-2.5 py-1.5 font-medium">
                       {t.importUpload.sheetCoverageColType}
                     </th>
-                    <th className="border-b border-border-light px-2.5 py-2 font-medium">
+                    <th className="border-b border-border-light px-2.5 py-1.5 font-medium">
                       {t.importUpload.sheetCoverageColActual}
                     </th>
                   </tr>
@@ -116,13 +145,18 @@ export function SheetCoveragePanel(props: {
                       const names = result.globalHitsByKey[k] ?? []
                       return (
                         <tr key={k} className="border-b border-border-light/80 last:border-b-0">
-                          <td className="align-top px-2.5 py-2 font-medium text-text">{k}</td>
-                          <td className="px-2.5 py-2">
-                            <ul className="list-disc space-y-1 pl-4 [overflow-wrap:anywhere]">
+                          <td className="align-top whitespace-nowrap px-2.5 py-1.5 font-medium text-text">{k}</td>
+                          <td className="px-2.5 py-1.5">
+                            <div className="flex flex-wrap gap-1">
                               {names.map((n) => (
-                                <li key={`${k}-${n}`}>{n}</li>
+                                <span
+                                  key={`${k}-${n}`}
+                                  className="rounded border border-border-light bg-[#f7fafc] px-1.5 py-0.5 leading-snug [overflow-wrap:anywhere]"
+                                >
+                                  {n}
+                                </span>
                               ))}
-                            </ul>
+                            </div>
                           </td>
                         </tr>
                       )
@@ -131,19 +165,19 @@ export function SheetCoveragePanel(props: {
                 </tbody>
               </table>
             </div>
-            <p className="mt-2 text-il-meta text-text-3">{t.importUpload.sheetCoverageMultiMatchHint}</p>
+            <p className="mt-1.5 text-il-meta text-text-3">{t.importUpload.sheetCoverageMultiMatchHint}</p>
           </div>
 
           <div>
-            <div className="mb-2 text-il-btn font-semibold text-text">{t.importUpload.sheetCoverageUnmapped}</div>
+            <div className="mb-1.5 text-il-btn font-semibold text-text">{t.importUpload.sheetCoverageUnmapped}</div>
             {result.globalUnmatched.length === 0 ? (
               <div className="rounded-md border border-[#c8dff7] bg-[#f0f7ff] px-3 py-2 text-il-meta text-accent-mid">
                 {t.importUpload.sheetCoverageAllMapped}
               </div>
             ) : (
-              <div className="max-h-[min(36vh,280px)] overflow-auto rounded-[8px] border border-[#d4b84a]/45 bg-[#fffdf6] p-3">
-                <p className="mb-2 text-il-meta text-[#7a5f00]">{t.importUpload.sheetCoverageUnmappedHint}</p>
-                <ul className="space-y-1.5 text-il-meta [overflow-wrap:anywhere] text-text-2">
+              <div className="max-h-[min(28vh,220px)] overflow-auto rounded-[8px] border border-[#d4b84a]/45 bg-[#fffdf6] px-3 py-2">
+                <p className="mb-1.5 text-il-meta text-[#7a5f00]">{t.importUpload.sheetCoverageUnmappedHint}</p>
+                <ul className="space-y-1 text-il-meta [overflow-wrap:anywhere] text-text-2">
                   {result.globalUnmatched.map((row, i) => (
                     <li key={`${row.file}-${row.sheet}-${i}`}>
                       <span className="font-medium text-text">{row.file}</span>

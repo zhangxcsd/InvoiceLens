@@ -5475,6 +5475,53 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 )
             return
+        if path == "/api/sheet-coverage":
+            # 本机路径：仅扫描工作表标签覆盖（轻量，不读表头；不替代格式预检）
+            body = self._read_json()
+            raw_paths = body.get("paths") or body.get("excel_paths") or []
+            if isinstance(raw_paths, str):
+                raw_paths = [raw_paths]
+            if not isinstance(raw_paths, list) or not raw_paths:
+                self._send(400, {"ok": False, "error": {"message": "paths 必须是非空字符串数组"}})
+                return
+            paths = [str(x).strip() for x in raw_paths if str(x).strip()]
+            if not paths:
+                self._send(400, {"ok": False, "error": {"message": "paths 必须是非空字符串数组"}})
+                return
+            raw_keys = body.get("known_sheet_keys") or body.get("target_sheet_keys") or []
+            if not isinstance(raw_keys, list):
+                raw_keys = []
+            known_sheet_keys = [str(x).strip() for x in raw_keys if str(x).strip()]
+            if not known_sheet_keys:
+                self._send(
+                    400,
+                    {"ok": False, "error": {"message": "known_sheet_keys 不能为空（字符串数组）"}},
+                )
+                return
+            raw_labels = body.get("path_labels") or []
+            path_labels: list[str] | None = None
+            if isinstance(raw_labels, list) and raw_labels:
+                path_labels = [str(x) for x in raw_labels]
+            try:
+                from src.services.sheet_coverage import scan_excel_paths_sheet_coverage
+
+                payload = scan_excel_paths_sheet_coverage(
+                    paths, known_sheet_keys, path_labels=path_labels
+                )
+                self._send(200, payload)
+            except Exception as exc:
+                self._send(
+                    500,
+                    {
+                        "ok": False,
+                        "error": {
+                            "message": "Sheet 覆盖扫描失败",
+                            "exception_type": type(exc).__name__,
+                            "detail": str(exc),
+                        },
+                    },
+                )
+            return
         if path == "/api/import-sessions":
             body = self._read_json()
             payload = _sessions.create_and_start(body)

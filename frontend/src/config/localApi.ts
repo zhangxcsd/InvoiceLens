@@ -1572,6 +1572,44 @@ export async function postFormatPrecheck(params: {
   return (await res.json().catch(() => ({ ok: false }))) as any
 }
 
+/** 本机 API：按绝对路径扫描工作表标签覆盖（轻量，不读表头；不替代格式预检） */
+export type SheetCoverageApiFileDetail = {
+  path?: string
+  file_name?: string
+  ok?: boolean
+  error?: string
+  all_sheet_names?: string[]
+  hits_by_key?: Record<string, string[]>
+  unmatched_in_file?: string[]
+}
+
+export type SheetCoverageApiResult = {
+  ok: boolean
+  per_file?: SheetCoverageApiFileDetail[]
+  global_hits_by_key?: Record<string, string[]>
+  global_unmatched?: { file?: string; sheet?: string }[]
+  error?: { message?: string }
+}
+
+export async function postSheetCoverage(params: {
+  paths: string[]
+  knownSheetKeys: string[]
+  pathLabels?: string[]
+  signal?: AbortSignal
+}): Promise<SheetCoverageApiResult> {
+  const res = await apiFetch('/api/sheet-coverage', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      paths: params.paths,
+      known_sheet_keys: params.knownSheetKeys,
+      path_labels: params.pathLabels,
+    }),
+    signal: params.signal,
+  })
+  return (await res.json().catch(() => ({ ok: false }))) as any
+}
+
 /**
  * 本机绝对路径直导：不上传副本，本地 API 直接读盘导入。
  */
