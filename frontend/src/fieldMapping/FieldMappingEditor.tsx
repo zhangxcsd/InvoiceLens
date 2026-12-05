@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Card } from '../components/Card'
 import { zhCN as t } from '../copy/zh-CN'
 import { fetchImportLimits, postHeaderCoverage, type FieldMappingConfig as ApiFieldMappingConfig } from '../config/localApi'
-import { sheetMappingOptionsFallback } from '../config/sheetMappingOptions'
+import { groupSheetCandidates, sheetMappingOptionsFallback } from '../config/sheetMappingOptions'
 import {
   aliasListsEqual,
   applyAliasChange,
@@ -145,6 +145,8 @@ export function FieldMappingEditor(props: FieldMappingEditorProps) {
     const rest = sheetMappingOptionsFallback.filter((k) => !seen.has(k))
     return [...sheetOverrideKeys, ...rest]
   }, [sheetOverrideKeys])
+
+  const sheetGroups = useMemo(() => groupSheetCandidates(sheetCandidates), [sheetCandidates])
 
   useEffect(() => {
     const next = cloneMapping(props.initialConfig)
@@ -395,16 +397,18 @@ export function FieldMappingEditor(props: FieldMappingEditorProps) {
       <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row lg:items-stretch">
         <Card
           title={ui.contextCardTitle}
-          className="shrink-0 lg:w-[min(100%,260px)] lg:shrink-0"
-          bodyClassName="space-y-3"
+          className="!mb-0 flex min-h-0 flex-col overflow-hidden lg:w-[min(100%,260px)] lg:shrink-0 lg:self-stretch"
+          bodyClassName="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
         >
-          <div className="flex rounded-[8px] border border-border-light bg-[#fafbfc] p-0.5">
+          <div className="flex shrink-0 gap-1.5">
             <button
               type="button"
               disabled={readOnly}
               className={[
-                'flex-1 rounded-[6px] px-2 py-1.5 text-il-btn transition-colors',
-                mode === 'global' ? 'bg-white font-medium text-accent shadow-sm' : 'text-text-2 hover:text-text',
+                'flex-1 rounded-[7px] px-2 py-1.5 text-il-btn font-medium transition-colors',
+                mode === 'global'
+                  ? 'border border-accent bg-accent text-white'
+                  : 'border border-border bg-white text-text-2 hover:border-accent hover:text-accent',
                 readOnly ? 'cursor-default opacity-70' : '',
               ].join(' ')}
               onClick={() => {
@@ -420,8 +424,10 @@ export function FieldMappingEditor(props: FieldMappingEditorProps) {
               type="button"
               disabled={readOnly}
               className={[
-                'flex-1 rounded-[6px] px-2 py-1.5 text-il-btn transition-colors',
-                mode === 'sheet' ? 'bg-white font-medium text-accent shadow-sm' : 'text-text-2 hover:text-text',
+                'flex-1 rounded-[7px] px-2 py-1.5 text-il-btn font-medium transition-colors',
+                mode === 'sheet'
+                  ? 'border border-accent bg-accent text-white'
+                  : 'border border-border bg-white text-text-2 hover:border-accent hover:text-accent',
                 readOnly ? 'cursor-default opacity-70' : '',
               ].join(' ')}
               onClick={() => {
@@ -436,49 +442,79 @@ export function FieldMappingEditor(props: FieldMappingEditorProps) {
           </div>
 
           {mode === 'sheet' ? (
-            <div>
-              <div className="mb-1.5 text-il-label font-medium text-text-2">{ui.sheetPickLabel}</div>
-              <div className="max-h-[min(52vh,320px)] overflow-y-auto pr-1">
-                <ul className="space-y-0.5">
-                  {sheetCandidates.map((k) => {
-                    const active = sheetKey === k
-                    const hasOverride = sheetOverrideKeys.includes(k)
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <div className="mb-2 shrink-0 rounded-[7px] border border-accent/25 border-l-[3px] border-l-accent bg-[#EBF4FF] px-2.5 py-2">
+                <div className="text-il-label font-medium text-accent">{ui.sheetPickLabel}</div>
+                <p className="mt-0.5 text-il-meta leading-snug text-accent-mid">{ui.sheetPickHint}</p>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+                <div className="flex flex-col gap-3">
+                  {sheetGroups.map((group) => {
+                    const groupTitle =
+                      group.id === 'header'
+                        ? ui.sheetGroupHeader
+                        : group.id === 'detail'
+                          ? ui.sheetGroupDetail
+                          : ui.sheetGroupSpecial
                     return (
-                      <li key={k}>
-                        <button
-                          type="button"
-                          className={[
-                            'w-full rounded-[6px] px-2 py-1.5 text-left text-[12px] transition-colors',
-                            active
-                              ? 'bg-[#EBF4FF] font-medium text-accent'
-                              : 'text-text-2 hover:bg-[#f5f7ff] hover:text-text',
-                          ].join(' ')}
-                          onClick={() => {
-                            if (k === sheetKey) return
-                            setConfig((prev) => mergeDraftsForContext(prev, draftsRef.current, 'sheet', sheetKey))
-                            setDrafts({})
-                            setSheetKey(k)
-                          }}
-                        >
-                          <span className="block truncate">{k}</span>
-                          {hasOverride ? (
-                            <span className="mt-0.5 block text-[10px] font-normal text-accent-mid">
-                              {ui.sheetHasOverride}
-                            </span>
-                          ) : null}
-                        </button>
-                      </li>
+                      <div key={group.id}>
+                        <div className="mb-1.5 px-0.5 text-il-meta font-medium tracking-wide text-text-3">
+                          {groupTitle}
+                        </div>
+                        <ul className="space-y-1.5">
+                          {group.keys.map((k) => {
+                            const active = sheetKey === k
+                            const hasOverride = sheetOverrideKeys.includes(k)
+                            return (
+                              <li key={k}>
+                                <button
+                                  type="button"
+                                  className={[
+                                    'flex w-full items-center gap-2 rounded-[7px] border px-2 py-1.5 text-left text-il-input transition-colors',
+                                    active
+                                      ? 'border-accent border-l-[3px] border-l-accent bg-[#EBF4FF] font-medium text-accent'
+                                      : 'border-border bg-white text-text-2 hover:border-accent/50 hover:bg-[#f5f7ff] hover:text-text',
+                                  ].join(' ')}
+                                  onClick={() => {
+                                    if (k === sheetKey) return
+                                    setConfig((prev) =>
+                                      mergeDraftsForContext(prev, draftsRef.current, 'sheet', sheetKey),
+                                    )
+                                    setDrafts({})
+                                    setSheetKey(k)
+                                  }}
+                                >
+                                  <span className="min-w-0 flex-1 truncate">{k}</span>
+                                  <span
+                                    className={[
+                                      'shrink-0 rounded px-1 py-0.5 text-il-meta font-normal',
+                                      hasOverride
+                                        ? 'bg-accent/10 text-accent-mid'
+                                        : 'bg-[#f0f2f5] text-text-3',
+                                    ].join(' ')}
+                                    title={hasOverride ? ui.sheetHasOverride : undefined}
+                                  >
+                                    {hasOverride ? ui.sheetOverrideBadge : ui.sheetNoOverrideBadge}
+                                  </span>
+                                </button>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      </div>
                     )
                   })}
-                </ul>
+                </div>
               </div>
             </div>
           ) : (
-            <p className="text-il-meta leading-relaxed text-text-3">{ui.modeGlobalHint}</p>
+            <p className="min-h-0 flex-1 overflow-y-auto text-il-meta leading-relaxed text-text-3">
+              {ui.modeGlobalHint}
+            </p>
           )}
 
           {props.onNavUpload ? (
-            <div className="border-t border-border-light pt-3">
+            <div className="mt-auto shrink-0 border-t border-border-light pt-3">
               <button
                 type="button"
                 className="w-full rounded-[7px] border border-border bg-white px-2 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
@@ -492,10 +528,10 @@ export function FieldMappingEditor(props: FieldMappingEditorProps) {
 
         <Card
           title={ui.tableCardTitle}
-          className="min-h-0 min-w-0 flex-1"
-          bodyClassName="flex min-h-0 flex-col gap-3"
+          className="!mb-0 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          bodyClassName="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
         >
-          <div className="flex flex-col gap-2">
+          <div className="flex shrink-0 flex-col gap-2">
             {mode === 'sheet' ? (
               <p className="text-il-meta leading-snug text-accent-mid">
                 {ui.sheetContextBanner.replace('{name}', sheetKey)}
@@ -903,7 +939,12 @@ export function FieldMappingEditor(props: FieldMappingEditorProps) {
                       <td className="align-top px-2.5 py-2">
                         <span className="text-text-3">{ui.valueType[r.valueType]}</span>
                         {r.required ? (
-                          <span className="ml-1 text-[10px] text-danger">{ui.requiredTag}</span>
+                          <span
+                            className="ml-1 text-il-meta text-danger"
+                            title={ui.requiredTagTitle}
+                          >
+                            {ui.requiredTag}
+                          </span>
                         ) : null}
                       </td>
                       <td className="align-top px-2.5 py-2 text-text-3">{ui.matchMode[r.matchMode]}</td>
@@ -932,8 +973,6 @@ export function FieldMappingEditor(props: FieldMappingEditorProps) {
               </tbody>
             </table>
           </div>
-
-          <p className="text-il-meta leading-snug text-text-3">{ui.tableFootnote}</p>
         </Card>
       </div>
     </div>

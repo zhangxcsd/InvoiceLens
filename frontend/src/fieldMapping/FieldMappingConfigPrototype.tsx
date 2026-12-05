@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { PrototypePageHeader } from '../components/PrototypePageHeader'
 import { zhCN as t } from '../copy/zh-CN'
 import { fetchFieldMapping, saveFieldMapping, type FieldMappingConfig as ApiFieldMappingConfig } from '../config/localApi'
 import { FieldMappingEditor } from './FieldMappingEditor'
@@ -11,7 +12,6 @@ function initialConfigSnapshot(): ApiFieldMappingConfig {
 export function FieldMappingConfigPrototype(props: { onNavUpload: () => void }) {
   const [config, setConfig] = useState<ApiFieldMappingConfig>(() => initialConfigSnapshot())
   const [resetKey, setResetKey] = useState('0')
-  const [sourceLabel, setSourceLabel] = useState('')
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState<'idle' | 'load'>('idle')
 
@@ -21,14 +21,12 @@ export function FieldMappingConfigPrototype(props: { onNavUpload: () => void }) 
     const data = await fetchFieldMapping()
     setBusy('idle')
     if (data) {
-      const { source, ...rest } = data
+      const { source: _source, ...rest } = data
       const next = cloneMapping(rest)
       setConfig(next)
-      setSourceLabel(source ?? '')
       setResetKey((k) => String(Number(k) + 1))
     } else {
       setLoadError(t.fieldMappingUi.loadFromApiFailed)
-      setSourceLabel('builtin')
     }
   }, [])
 
@@ -42,10 +40,9 @@ export function FieldMappingConfigPrototype(props: { onNavUpload: () => void }) 
     const data = await fetchFieldMapping()
     setBusy('idle')
     if (data) {
-      const { source, ...rest } = data
+      const { source: _source, ...rest } = data
       const next = cloneMapping(rest)
       setConfig(next)
-      setSourceLabel(source ?? '')
       setResetKey((k) => String(Number(k) + 1))
       return next
     }
@@ -56,7 +53,6 @@ export function FieldMappingConfigPrototype(props: { onNavUpload: () => void }) 
   const handleSave = useCallback(async (merged: ApiFieldMappingConfig) => {
     const r = await saveFieldMapping(merged)
     if (r.ok) {
-      if (r.source) setSourceLabel(r.source)
       return {
         ok: true,
         hint: r.saved_to
@@ -67,41 +63,24 @@ export function FieldMappingConfigPrototype(props: { onNavUpload: () => void }) 
     return { ok: false, error: r.error ?? t.fieldMappingUi.saveFailed }
   }, [])
 
-  const sourceBadge = loadError ? t.fieldMappingUi.sourceOffline : t.fieldMappingUi.sourceLive
-
   return (
-    <div className="flex min-h-0 flex-col p-[22px]">
-      <div className="mb-5 shrink-0">
-        <div className="mb-2 flex flex-wrap items-center gap-2">
-          <span className="text-il-page-title font-semibold text-text">{t.fieldMappingUi.configPageTitle}</span>
-          <span className="rounded border border-[#c8dff7] bg-[#f0f7ff] px-2 py-0.5 text-il-soon text-accent-mid">
-            {sourceBadge}
-          </span>
-          {sourceLabel ? (
-            <span className="text-il-meta text-text-3">
-              {t.fieldMappingUi.sourceLabelPrefix}
-              {sourceLabel}
-            </span>
-          ) : null}
-        </div>
-        <p className="max-w-3xl text-il-page-desc leading-relaxed text-text-2">
-          {t.fieldMappingUi.configPageBody}
-        </p>
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden p-[22px]">
+      <div className="shrink-0">
+        <PrototypePageHeader
+          title={t.fieldMappingUi.configPageTitle}
+          description={t.fieldMappingUi.configPageBody}
+          showExpandableNote={false}
+        />
         {loadError ? (
-          <div className="mt-2 space-y-1.5 text-il-meta">
+          <div className="-mt-3 mb-5 space-y-1.5 text-il-meta">
             <p className="text-danger">{loadError}</p>
-            <p className="max-w-3xl leading-relaxed text-text-3">{t.fieldMappingUi.apiUnavailableHint}</p>
+            <p className="w-full leading-relaxed text-text-3">{t.fieldMappingUi.apiUnavailableHint}</p>
           </div>
         ) : null}
       </div>
 
-      <div className="mb-4 shrink-0 rounded-[10px] border border-[#c8dff7] bg-[#f7fbff] px-4 py-3 text-il-meta leading-relaxed text-text-2">
-        <p>{t.fieldMappingUi.configYamlHint}</p>
-        <p className="mt-2 text-text-3">{t.fieldMappingUi.configOdsDwdHint}</p>
-        <p className="mt-2 text-text-3">{t.fieldMappingUi.toolsBatchHint}</p>
-      </div>
-
       <FieldMappingEditor
+        className="min-h-0 flex-1"
         mode="active"
         initialConfig={config}
         resetKey={resetKey}

@@ -14,6 +14,8 @@ alwaysApply: false
 ## 2) 必须做视觉核对
 - 对照 `invoicelens.html` 核对本次改动页面：
   - 字体、字号、行高、灰阶文本色（**具体约定与 Code Review 清单**：`docs/frontend-typography.md`）
+  - 页顶 / 区块说明注释：`il-meta` + 满宽、末句不加句号（见该文档 §7.1–7.2；用户说「对齐说明注释」即按此收）
+  - 筛选条 / KPI 宽度与组距（**密度约定**：`docs/frontend-control-density.md`）
   - 输入框边框/背景/placeholder/focus ring
   - 卡片圆角与阴影、间距
   - 图标（favicon/登录/侧边栏）是否一致

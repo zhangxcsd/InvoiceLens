@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Card } from '../components/Card'
+import { PrototypePageHeader } from '../components/PrototypePageHeader'
 import { zhCN as t } from '../copy/zh-CN'
 import {
   deleteOdsPreviewImport,
   fetchOdsPreviewBatches,
   fetchOdsPreviewSessionMeta,
+  fetchOdsPreviewTableCount,
   fetchOdsPreviewTablePage,
   odsPreviewBatchKey,
   type OdsPreviewBatchMeta,
@@ -78,6 +80,9 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
   const [sessionWarnings, setSessionWarnings] = useState<string[]>([])
   const [rowLimitCap, setRowLimitCap] = useState(200)
   const [loadMoreBusyKey, setLoadMoreBusyKey] = useState<string | null>(null)
+  /** 本表 ODS 落盘总行数：key=`${batch}::${session}::${tableType}`；`'unknown'` 表示 COUNT 失败，避免空转重试 */
+  const [tableTotals, setTableTotals] = useState<Record<string, number | 'unknown'>>({})
+  const tableTotalsInflightRef = useRef<Set<string>>(new Set())
   const [selectedId, setSelectedId] = useState('')
   const [activeTab, setActiveTab] = useState<string>('')
   const [fileFilter, setFileFilter] = useState<string>('__all__')
@@ -129,12 +134,6 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
 
   const current = useMemo(() => batches.find((b) => b.id === selectedId) ?? null, [batches, selectedId])
 
-  const currentParquetCount = useMemo(() => {
-    if (!current) return 0
-    const m = liveList.find((x) => odsPreviewBatchKey(x) === current.id)
-    return Number(m?.parquet_path_count ?? 0)
-  }, [current, liveList])
-
   const sessionsInSameBatch = useMemo(() => {
     if (!current) return 0
     return visibleLiveList.filter((m) => m.batch_id === current.batchId).length
@@ -179,6 +178,9 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
         setLiveList(rb.batches)
         setLiveTables({})
         setLiveTabOrder({})
+        setLiveTabMeta({})
+        setTableTotals({})
+        tableTotalsInflightRef.current.clear()
         let targetFromUrl: string | null = null
         try {
           const sp = new URL(window.location.href).searchParams
@@ -209,6 +211,9 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
         setLiveList([])
         setLiveTables({})
         setLiveTabOrder({})
+        setLiveTabMeta({})
+        setTableTotals({})
+        tableTotalsInflightRef.current.clear()
         setSelectedId('')
         setPreviewListError(
           rb.ok ? null : (rb.error?.message ?? rb.error?.detail ?? '无法加载批次列表'),
@@ -473,6 +478,62 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
     return meta.find((x) => x.title === activeTab)?.tableType ?? ''
   }, [selectedId, activeTab, liveTabMeta, viewMode])
 
+  // 懒加载当前表落盘总行数（不挡首屏分页）；失败记 unknown，脚注退回无总数文案
+  useEffect(() => {
+    if (!current || !activeTableType) return
+    const meta = liveList.find((m) => odsPreviewBatchKey(m) === selectedId)
+    if (!meta) return
+    const totalKey = `${meta.batch_id}::${meta.session_id}::${activeTableType}`
+    if (totalKey in tableTotals || tableTotalsInflightRef.current.has(totalKey)) return
+
+    tableTotalsInflightRef.current.add(totalKey)
+    let cancelled = false
+    const ac = new AbortController()
+    void (async () => {
+      try {
+        const r = await fetchOdsPreviewTableCount({
+          batchId: meta.batch_id,
+          sessionId: meta.session_id,
+          tableType: activeTableType,
+          signal: ac.signal,
+          view: viewMode,
+        })
+        if (cancelled) return
+        if (r.ok && typeof r.count === 'number' && Number.isFinite(r.count)) {
+          setTableTotals((p) => ({ ...p, [totalKey]: Math.max(0, Math.floor(r.count!)) }))
+        } else {
+          setTableTotals((p) => ({ ...p, [totalKey]: 'unknown' }))
+        }
+      } catch {
+        if (!cancelled) setTableTotals((p) => ({ ...p, [totalKey]: 'unknown' }))
+      } finally {
+        tableTotalsInflightRef.current.delete(totalKey)
+      }
+    })()
+    return () => {
+      cancelled = true
+      ac.abort()
+      tableTotalsInflightRef.current.delete(totalKey)
+    }
+  }, [current, activeTableType, selectedId, liveList, tableTotals, viewMode])
+
+  const tableFootnoteText = useMemo(() => {
+    const loaded = tablePack?.rows.length ?? 0
+    const cap = String(rowLimitCap)
+    if (!current || !activeTableType) {
+      return t.dataPreviewUi.tableFootnote.replace('{n}', String(loaded)).replace('{cap}', cap)
+    }
+    const totalKey = `${current.batchId}::${current.sessionId}::${activeTableType}`
+    const total = tableTotals[totalKey]
+    if (typeof total === 'number') {
+      return t.dataPreviewUi.tableFootnoteWithTotal
+        .replace('{n}', String(loaded))
+        .replace('{total}', String(total))
+        .replace('{cap}', cap)
+    }
+    return t.dataPreviewUi.tableFootnote.replace('{n}', String(loaded)).replace('{cap}', cap)
+  }, [tablePack?.rows.length, rowLimitCap, current, activeTableType, tableTotals])
+
   const filteredRows = useMemo(() => {
     if (!tablePack) return []
     let rows = tablePack.rows
@@ -523,6 +584,10 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
     cacheKey !== '' &&
     !liveTables[cacheKey]?.[activeTab]?.pageLoaded
   const detailLoading = metaLoading || tableLoading
+  const kpiSourcePath =
+    current && activeTableType
+      ? `data/ods/批次=${current.batchId}/表类型=${activeTableType}/`
+      : odsRootPath || t.dataPreviewUi.kpiSourcePathUnknown
 
   if (!bootstrapDone) {
     return (
@@ -533,46 +598,49 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-[22px]">
-      <div className="mb-4 flex min-h-0 shrink-0 flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="mb-1 flex flex-wrap items-center gap-2">
-            <span className="text-il-page-title font-semibold text-text">{t.dataPreviewUi.pageTitle}</span>
-          </div>
-          <p className="w-full text-il-page-desc leading-relaxed text-text-2">{t.dataPreviewUi.pageBody}</p>
-          {previewListError ? (
-            <p className="mt-2 w-full rounded-[7px] border border-danger/30 bg-[#fff5f5] px-3 py-2 text-il-meta text-danger">
-              {t.dataPreviewUi.listLoadErrorTitle}：{previewListError}
-            </p>
-          ) : null}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <label
-            className="inline-flex cursor-pointer items-center gap-1.5 text-il-meta text-text-3"
-            title={t.dataPreviewUi.includeEmptySessionsHint}
-          >
-            <input
-              type="checkbox"
-              checked={includeEmptySessions}
-              onChange={(e) => setIncludeEmptySessions(e.target.checked)}
-              className="rounded border-border"
-            />
-            <span>
-              {t.dataPreviewUi.includeEmptySessions}
-              {!includeEmptySessions && emptySessionsHiddenCount > 0
-                ? t.dataPreviewUi.hiddenEmptyHint.replace('{n}', String(emptySessionsHiddenCount))
-                : ''}
-            </span>
-          </label>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void reloadFromApi()}
-            className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent disabled:opacity-50"
-          >
-            {busy ? t.dataPreviewUi.refreshing : t.dataPreviewUi.refresh}
-          </button>
-        </div>
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden p-[22px]">
+      <div className="shrink-0">
+        <PrototypePageHeader
+          title={t.dataPreviewUi.pageTitle}
+          note={t.dataPreviewUi.pageBody}
+          noteTone="plain"
+          expandLabel={t.dataPreviewUi.moreTipsToggle}
+          collapseLabel={t.dataPreviewUi.lessTipsToggle}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                className="inline-flex cursor-pointer items-center gap-1.5 text-il-meta text-text-3"
+                title={t.dataPreviewUi.includeEmptySessionsHint}
+              >
+                <input
+                  type="checkbox"
+                  checked={includeEmptySessions}
+                  onChange={(e) => setIncludeEmptySessions(e.target.checked)}
+                  className="rounded border-border"
+                />
+                <span>
+                  {t.dataPreviewUi.includeEmptySessions}
+                  {!includeEmptySessions && emptySessionsHiddenCount > 0
+                    ? t.dataPreviewUi.hiddenEmptyHint.replace('{n}', String(emptySessionsHiddenCount))
+                    : ''}
+                </span>
+              </label>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void reloadFromApi()}
+                className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent disabled:opacity-50"
+              >
+                {busy ? t.dataPreviewUi.refreshing : t.dataPreviewUi.refresh}
+              </button>
+            </div>
+          }
+        />
+        {previewListError ? (
+          <p className="-mt-3 mb-4 w-full rounded-[7px] border border-danger/30 bg-[#fff5f5] px-3 py-2 text-il-meta text-danger">
+            {t.dataPreviewUi.listLoadErrorTitle}：{previewListError}
+          </p>
+        ) : null}
       </div>
 
       {!current ? (
@@ -612,16 +680,16 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
           </button>
         </Card>
       ) : (
-        <>
-          <Card title={t.dataPreviewUi.batchCardTitle} className="mb-4 shrink-0">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:gap-4">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <Card title={t.dataPreviewUi.batchCardTitle} compact className="mb-3 shrink-0">
+            <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:gap-3">
               <label className="block w-full min-w-0 flex-1">
-                <span className="mb-1 block text-il-label font-medium text-text-2">{t.dataPreviewUi.batchSelectLabel}</span>
+                <span className="sr-only">{t.dataPreviewUi.batchCardTitle}</span>
                 <select
                   value={selectedId}
                   onChange={(e) => setSelectedId(e.target.value)}
                   disabled={busy || deleteBusy}
-                  className="box-border w-full max-w-full rounded-[7px] border-2 border-accent/65 bg-[#eef6ff] px-2 py-2 font-mono text-[12px] font-semibold text-text outline-none ring-2 ring-accent/20 focus:border-accent focus:bg-white focus:ring-accent/35 disabled:opacity-60"
+                  className="box-border w-full max-w-full rounded-[7px] border-2 border-accent/65 bg-[#eef6ff] px-2 py-1.5 font-mono text-il-page-desc font-semibold text-text outline-none ring-2 ring-accent/20 focus:border-accent focus:bg-white focus:ring-accent/35 disabled:opacity-60"
                 >
                   {batches.map((b) => {
                     const meta = liveList.find((m) => odsPreviewBatchKey(m) === b.id)
@@ -633,12 +701,17 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
                   })}
                 </select>
               </label>
-              <div className="flex shrink-0 flex-wrap gap-2 lg:justify-end">
+              <div className="flex shrink-0 flex-wrap items-center gap-2 lg:justify-end">
+                {sessionsInSameBatch > 1 ? (
+                  <span className="text-il-meta text-text-3">
+                    {t.dataPreviewUi.deleteSessionSessionsInBatch.replace('{n}', String(sessionsInSameBatch))}
+                  </span>
+                ) : null}
                 <button
                   type="button"
                   disabled={busy || deleteBusy}
                   onClick={openDeleteSession}
-                  className="rounded-[7px] border border-border bg-white px-3 py-2 text-il-btn text-text-2 hover:border-danger hover:text-danger disabled:opacity-50"
+                  className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-danger hover:text-danger disabled:opacity-50"
                 >
                   {t.dataPreviewUi.deleteSessionBtn}
                 </button>
@@ -646,73 +719,45 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
                   type="button"
                   disabled={busy || deleteBusy}
                   onClick={openDeleteBatch}
-                  className="rounded-[7px] border border-danger/50 bg-[#fff5f5] px-3 py-2 text-il-btn font-medium text-danger hover:bg-[#ffe8e8] disabled:opacity-50"
+                  className="rounded-[7px] border border-danger/50 bg-[#fff5f5] px-3 py-1.5 text-il-btn font-medium text-danger hover:bg-[#ffe8e8] disabled:opacity-50"
                 >
                   {t.dataPreviewUi.deleteBatchBtn}
                 </button>
               </div>
             </div>
-            {sessionsInSameBatch > 1 ? (
-              <p className="mt-2 text-il-meta text-text-3">
-                {t.dataPreviewUi.deleteSessionSessionsInBatch.replace('{n}', String(sessionsInSameBatch))}
-              </p>
-            ) : null}
           </Card>
 
-          <div className="mb-4 grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,2.5fr)_minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,4fr)]">
-            <div className="rounded-[8px] border border-border-light bg-white px-3 py-2.5">
-              <div className="text-il-meta text-text-3">{t.dataPreviewUi.kpiBatchId}</div>
-              <div className="mt-0.5 font-mono text-[13px] font-semibold text-text">{current.batchId}</div>
-            </div>
-            <div className="rounded-[8px] border border-border-light bg-white px-3 py-2.5">
-              <div className="text-il-meta text-text-3">{t.dataPreviewUi.kpiSession}</div>
-              <div className="mt-0.5 truncate font-mono text-[11px] font-medium leading-snug text-text" title={current.sessionId}>
-                {current.sessionId}
-              </div>
-            </div>
-            <div className="rounded-[8px] border border-border-light bg-white px-2.5 py-2.5">
-              <div className="whitespace-nowrap text-il-meta text-text-3">{t.dataPreviewUi.kpiSuccess}</div>
-              <div className="mt-0.5 text-[13px] font-semibold text-[#0d7a3e]">
+          <div className="mb-2 flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[8px] border border-border-light bg-white px-3 py-2 text-il-page-desc leading-relaxed text-text-2">
+            <span className="min-w-0 truncate" title={`${current.batchId} / ${current.sessionId}`}>
+              <span className="text-text-3">{t.dataPreviewUi.kpiSummaryBatch}</span>{' '}
+              <span className="font-mono font-semibold text-text">{current.batchId}</span>
+              <span className="text-text-3"> · {t.dataPreviewUi.kpiSummarySession} </span>
+              <span className="font-mono font-medium text-text">{current.sessionId}</span>
+            </span>
+            <span className="text-border-light" aria-hidden>
+              |
+            </span>
+            <span>
+              <span className="text-text-3">{t.dataPreviewUi.kpiSummarySuccess}</span>{' '}
+              <span className="font-semibold text-green">
                 {current.successFiles}/{current.totalFiles}
-              </div>
-            </div>
-            <div className="rounded-[8px] border border-border-light bg-white px-2.5 py-2.5">
-              <div className="text-il-meta text-text-3">{t.dataPreviewUi.kpiFailed}</div>
-              <div
-                className={[
-                  'mt-0.5 text-[13px] font-semibold',
-                  current.failedFiles > 0 ? 'text-danger' : 'text-text-2',
-                ].join(' ')}
-              >
+              </span>
+            </span>
+            <span className="text-border-light" aria-hidden>
+              |
+            </span>
+            <span>
+              <span className="text-text-3">{t.dataPreviewUi.kpiSummaryFailed}</span>{' '}
+              <span className={current.failedFiles > 0 ? 'font-semibold text-danger' : 'font-semibold text-text-2'}>
                 {current.failedFiles}
-              </div>
-            </div>
-            <div className="rounded-[8px] border border-border-light bg-white px-2.5 py-2.5">
-              <div className="text-il-meta text-text-3">{t.dataPreviewUi.kpiParquet}</div>
-              <div
-                className={[
-                  'mt-0.5 text-[13px] font-semibold',
-                  currentParquetCount > 0 ? 'text-text-2' : 'text-text-3',
-                ].join(' ')}
-              >
-                {currentParquetCount}
-              </div>
-            </div>
-            <div className="rounded-[8px] border border-border-light bg-white px-3 py-2.5">
-              <div className="text-il-meta text-text-3">{t.dataPreviewUi.kpiSource}</div>
-              <div
-                className="mt-0.5 truncate font-mono text-[11px] font-medium leading-snug text-text"
-                title={
-                  activeTableType && current
-                    ? `data/ods/批次=${current.batchId}/表类型=${activeTableType}/`
-                    : odsRootPath || undefined
-                }
-              >
-                {activeTableType && current
-                  ? `data/ods/批次=${current.batchId}/表类型=${activeTableType}/`
-                  : odsRootPath || t.dataPreviewUi.kpiSourcePathUnknown}
-              </div>
-            </div>
+              </span>
+            </span>
+            <span className="text-border-light" aria-hidden>
+              |
+            </span>
+            <span className="min-w-0 flex-1 truncate font-mono text-il-meta text-text" title={kpiSourcePath}>
+              <span className="text-text-3">{t.dataPreviewUi.kpiSummaryPath}</span> {kpiSourcePath}
+            </span>
           </div>
 
           {sessionWarnings.length > 0 ? (
@@ -724,38 +769,42 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
           ) : null}
 
           {detailLoading ? (
-            <Card title={t.dataPreviewUi.tableCardTitle} className="mb-4 shrink-0">
+            <Card
+              title={t.dataPreviewUi.tableCardTitle}
+              className="!mb-0 flex min-h-[200px] flex-1 flex-col overflow-hidden"
+            >
               <p className="px-1 py-8 text-center text-il-page-desc text-text-3">{t.dataPreviewUi.loadDetailHint}</p>
             </Card>
           ) : visibleTabs.length === 0 ? (
-            <Card title={t.dataPreviewUi.tableCardTitle} className="mb-4 shrink-0">
+            <Card
+              title={t.dataPreviewUi.tableCardTitle}
+              className="!mb-0 flex min-h-[200px] flex-1 flex-col overflow-hidden"
+            >
               <p className="text-il-page-desc text-text-3">{t.dataPreviewUi.noTabsHint}</p>
             </Card>
           ) : (
-            <>
-              <div className="mb-3 flex min-h-0 shrink-0 flex-col gap-3">
-                <div className="flex min-h-0 flex-col gap-2 lg:flex-row lg:items-center lg:gap-3">
-                  {visibleTabs.length >= 6 ? (
-                    <label className="flex shrink-0 items-center gap-2 text-[13px] text-text-2">
-                      <span className="shrink-0 text-[13px]">{t.dataPreviewUi.tabsQuickSwitch}</span>
-                      <select
-                        value={visibleTabs.includes(activeTab) ? activeTab : visibleTabs[0]}
-                        onChange={(e) => setActiveTab(e.target.value)}
-                        className="min-w-[8rem] max-w-[12rem] rounded-[7px] border border-border bg-[#fafbfc] px-2.5 py-1.5 text-[13px] text-text outline-none focus:border-accent"
-                      >
-                        {visibleTabs.map((tab) => (
-                          <option key={tab} value={tab}>
-                            {tab}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  ) : null}
-                  <div
-                    className={[
-                      'flex min-w-0 flex-1 flex-nowrap gap-1.5 overflow-x-auto overflow-y-hidden pb-0.5 pr-1',
-                    ].join(' ')}
+            <Card
+              title={t.dataPreviewUi.tableCardTitle}
+              className="!mb-0 !pb-0 flex min-h-[200px] min-w-0 flex-1 flex-col overflow-hidden"
+              bodyClassName="flex min-h-0 flex-1 flex-col !p-0"
+            >
+              {/* 条件区：与下方表格同属一张「数据预览」卡；主维度=表类型，次条件=搜索/视图/来源 */}
+              <div className="shrink-0 space-y-2.5 border-b border-border-light px-5 pb-3">
+                <div className="flex min-h-0 items-center gap-2.5">
+                  {/* 固定槽宽：避免表类型 key 长短变化时把 Tab 行左右拽动 */}
+                  <span
+                    className="inline-block w-[14rem] shrink-0 truncate font-mono text-il-meta text-text-3"
+                    title={
+                      activeTableType
+                        ? t.dataPreviewUi.tableTypeKeyLabel.replace('{type}', activeTableType)
+                        : undefined
+                    }
                   >
+                    {activeTableType
+                      ? t.dataPreviewUi.tableTypeKeyLabel.replace('{type}', activeTableType)
+                      : '\u00a0'}
+                  </span>
+                  <div className="flex min-w-0 flex-1 flex-nowrap gap-1.5 overflow-x-auto overflow-y-hidden pb-0.5 pr-1">
                     {visibleTabs.map((tab) => {
                       const active = activeTab === tab
                       return (
@@ -764,7 +813,7 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
                           type="button"
                           onClick={() => setActiveTab(tab)}
                           className={[
-                            'shrink-0 rounded-[7px] px-3 py-1.5 text-[13px] transition-colors',
+                            'shrink-0 rounded-[7px] px-3 py-1.5 text-il-input transition-colors',
                             active
                               ? 'bg-accent font-medium text-white'
                               : 'border border-border bg-white text-text-2 hover:border-accent hover:text-accent',
@@ -776,125 +825,108 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
                     })}
                   </div>
                 </div>
-                {visibleTabs.length > 1 ? (
-                  <p className="w-full text-[10px] leading-snug text-text-3">{t.dataPreviewUi.tabsBarHint}</p>
-                ) : null}
-                <div className="flex min-h-0 flex-col gap-2 lg:flex-row lg:items-center lg:gap-2">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <input
-                      type="search"
-                      value={tableSearch}
-                      onChange={(e) => setTableSearch(e.target.value)}
-                      placeholder={t.dataPreviewUi.searchPlaceholder}
-                      className="min-w-[16rem] flex-1 rounded-[7px] border border-border bg-[#fafbfc] px-2.5 py-1.5 text-il-input text-text outline-none focus:border-accent sm:max-w-md"
-                    />
-                    <label className="flex items-center gap-2 text-il-meta text-text-2">
-                      <span className="shrink-0">{t.dataPreviewUi.viewModeLabel}</span>
-                      <select
-                        value={viewMode}
-                        onChange={(e) => setViewMode((e.target.value as 'std' | 'raw') || 'std')}
-                        className="min-w-[10rem] rounded-[7px] border border-border bg-[#fafbfc] px-2 py-1.5 text-il-input text-text outline-none focus:border-accent"
-                      >
-                        <option value="std">{t.dataPreviewUi.viewModeStd}</option>
-                        <option value="raw">{t.dataPreviewUi.viewModeRaw}</option>
-                      </select>
-                    </label>
-                    <label className="flex items-center gap-2 text-il-meta text-text-2">
-                      <span className="shrink-0">{t.dataPreviewUi.fileFilterLabel}</span>
-                      <select
-                        value={fileFilter}
-                        onChange={(e) => setFileFilter(e.target.value)}
-                        className="min-w-[10rem] rounded-[7px] border border-border bg-[#fafbfc] px-2 py-1.5 text-il-input text-text outline-none focus:border-accent"
-                      >
-                        {mockFiles.map((f) => (
-                          <option key={f.id} value={f.id}>
-                            {f.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
+                <div className="flex min-w-0 flex-wrap items-center gap-4">
+                  <input
+                    type="search"
+                    value={tableSearch}
+                    onChange={(e) => setTableSearch(e.target.value)}
+                    placeholder={t.dataPreviewUi.searchPlaceholder}
+                    className="w-[14rem] shrink-0 rounded-[7px] border border-border bg-[#fafbfc] px-2.5 py-1.5 text-il-input text-text outline-none focus:border-accent"
+                  />
+                  <label className="flex items-center gap-2 text-il-meta text-text-2">
+                    <span className="shrink-0">{t.dataPreviewUi.viewModeLabel}</span>
+                    <select
+                      value={viewMode}
+                      onChange={(e) => setViewMode((e.target.value as 'std' | 'raw') || 'std')}
+                      className="min-w-[10rem] rounded-[7px] border border-border bg-[#fafbfc] px-2 py-1.5 text-il-input text-text outline-none focus:border-accent"
+                    >
+                      <option value="std">{t.dataPreviewUi.viewModeStd}</option>
+                      <option value="raw">{t.dataPreviewUi.viewModeRaw}</option>
+                    </select>
+                  </label>
+                  <label className="flex min-w-0 items-center gap-2 text-il-meta text-text-2">
+                    <span className="shrink-0">{t.dataPreviewUi.fileFilterLabel}</span>
+                    <select
+                      value={fileFilter}
+                      onChange={(e) => setFileFilter(e.target.value)}
+                      className="min-w-[20rem] rounded-[7px] border border-border bg-[#fafbfc] px-2 py-1.5 text-il-input text-text outline-none focus:border-accent"
+                    >
+                      {mockFiles.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
               </div>
 
-              <Card
-                title={`${t.dataPreviewUi.tableCardTitle} · ${activeTab}${
-                  activeTableType ? `（表类型=${activeTableType}）` : ''
-                }`}
-                className="mb-4 min-w-0 shrink-0"
-                bodyClassName="!p-0"
-              >
-                {!tablePack || tablePack.columns.length === 0 ? (
-                  <div className="px-5 py-10 text-center text-il-page-desc text-text-3">{t.dataPreviewUi.tableNoColumns}</div>
-                ) : filteredRows.length === 0 ? (
-                  <div className="px-5 py-10 text-center text-il-page-desc text-text-3">
-                    {tablePack.rows.length === 0 ? t.dataPreviewUi.tableEmptyNoData : t.dataPreviewUi.tableEmptyFilter}
-                  </div>
-                ) : (
-                  <div className="max-h-[min(70vh,720px)] w-full overflow-auto">
-                    <table className="w-max min-w-full border-collapse text-left text-[12px]">
-                      <thead className="sticky top-0 z-[1] bg-[#f5f8fc] text-text-2 shadow-sm">
-                        <tr>
-                          {tablePack.columns.map((c) => {
-                            const sub = c.labelZh.trim()
-                            const showSub = sub.length > 0 && sub !== c.field
-                            return (
-                              <th
-                                key={c.field}
-                                className="whitespace-nowrap border-b border-border-light px-2.5 py-2 font-medium first:pl-4 last:pr-4"
-                              >
-                                <span className="block font-mono text-[10px] text-text-3">{c.field}</span>
-                                {showSub ? <span className="text-text-2">{sub}</span> : null}
-                              </th>
-                            )
-                          })}
-                        </tr>
-                      </thead>
-                      <tbody className="text-text-2">
-                        {filteredRows.map((row, ri) => (
-                          <tr key={ri} className="border-b border-border-light/80 hover:bg-[#fafbfc]">
-                            {tablePack.columns.map((c) => (
-                              <td
-                                key={c.field}
-                                className="max-w-[220px] truncate px-2.5 py-2 first:pl-4 last:pr-4"
-                                title={(row[c.field] ?? '').trim()}
-                              >
-                                {(row[c.field] ?? '').trim()}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-                <div className="shrink-0 space-y-2 border-t border-border-light px-4 py-2 text-il-meta text-text-3">
-                  {tablePack && tablePack.columns.length > 0 && tablePack.pageLoaded ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      {tablePack.hasMore ? (
-                        <button
-                          type="button"
-                          disabled={loadMoreBusyKey === `${cacheKey}::${activeTab}`}
-                          onClick={() => void handleLoadMore()}
-                          className="rounded-[7px] border border-border bg-white px-3 py-1 text-il-btn text-text-2 hover:border-accent hover:text-accent disabled:opacity-50"
-                        >
-                          {loadMoreBusyKey === `${cacheKey}::${activeTab}`
-                            ? t.dataPreviewUi.loadMoreLoading
-                            : t.dataPreviewUi.loadMore}
-                        </button>
-                      ) : tablePack.rows.length > 0 ? (
-                        <span className="text-text-3">{t.dataPreviewUi.loadMoreEnd}</span>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  <div>
-                    {t.dataPreviewUi.tableFootnote
-                      .replace('{n}', String(tablePack?.rows.length ?? 0))
-                      .replace('{cap}', String(rowLimitCap))}
-                  </div>
+              {!tablePack || tablePack.columns.length === 0 ? (
+                <div className="flex min-h-0 flex-1 items-center justify-center px-5 py-10 text-center text-il-page-desc text-text-3">
+                  {t.dataPreviewUi.tableNoColumns}
                 </div>
-              </Card>
-            </>
+              ) : filteredRows.length === 0 ? (
+                <div className="flex min-h-0 flex-1 items-center justify-center px-5 py-10 text-center text-il-page-desc text-text-3">
+                  {tablePack.rows.length === 0 ? t.dataPreviewUi.tableEmptyNoData : t.dataPreviewUi.tableEmptyFilter}
+                </div>
+              ) : (
+                <div className="min-h-0 w-full flex-1 overflow-auto">
+                  <table className="w-max min-w-full border-collapse text-left text-il-page-desc">
+                    <thead className="sticky top-0 z-[1] bg-[#f5f8fc] text-text-2 shadow-sm">
+                      <tr>
+                        {tablePack.columns.map((c) => {
+                          const sub = c.labelZh.trim()
+                          const showSub = sub.length > 0 && sub !== c.field
+                          return (
+                            <th
+                              key={c.field}
+                              className="whitespace-nowrap border-b border-border-light px-2.5 py-2 font-medium first:pl-5 last:pr-5"
+                            >
+                              <span className="block font-mono text-il-meta text-text-3">{c.field}</span>
+                              {showSub ? <span className="text-text-2">{sub}</span> : null}
+                            </th>
+                          )
+                        })}
+                      </tr>
+                    </thead>
+                    <tbody className="text-text-2">
+                      {filteredRows.map((row, ri) => (
+                        <tr key={ri} className="border-b border-border-light/80 hover:bg-[#fafbfc]">
+                          {tablePack.columns.map((c) => (
+                            <td
+                              key={c.field}
+                              className="max-w-[220px] truncate px-2.5 py-2 first:pl-5 last:pr-5"
+                              title={(row[c.field] ?? '').trim()}
+                            >
+                              {(row[c.field] ?? '').trim()}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border-light px-5 py-2 text-il-meta text-text-3">
+                {tablePack && tablePack.columns.length > 0 && tablePack.pageLoaded ? (
+                  tablePack.hasMore ? (
+                    <button
+                      type="button"
+                      disabled={loadMoreBusyKey === `${cacheKey}::${activeTab}`}
+                      onClick={() => void handleLoadMore()}
+                      className="shrink-0 rounded-[7px] bg-accent px-3 py-1 text-il-btn font-medium text-white hover:bg-accent-mid disabled:opacity-50"
+                    >
+                      {loadMoreBusyKey === `${cacheKey}::${activeTab}`
+                        ? t.dataPreviewUi.loadMoreLoading
+                        : t.dataPreviewUi.loadMore}
+                    </button>
+                  ) : tablePack.rows.length > 0 ? (
+                    <span className="shrink-0 text-text-3">{t.dataPreviewUi.loadMoreEnd}</span>
+                  ) : null
+                ) : null}
+                <div className="min-w-0 flex-1 leading-snug">{tableFootnoteText}</div>
+              </div>
+            </Card>
           )}
 
           {deleteDialog ? (
@@ -960,7 +992,7 @@ export function DataPreviewPage(props: { onNav: (k: NavKey) => void }) {
               </div>
             </div>
           ) : null}
-        </>
+        </div>
       )}
     </div>
   )

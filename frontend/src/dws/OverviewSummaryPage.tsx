@@ -6,6 +6,7 @@ import { zhCN as t } from '../copy/zh-CN'
 import { readNavQueryParams } from '../utils/navHelpers'
 import { DwsFilterBar } from './DwsFilterBar'
 import { InvoiceDetailDrillPanel } from './InvoiceDetailDrillPanel'
+import { KpiHeaderDrillPanel } from './KpiHeaderDrillPanel'
 import { formatDwsAmount, useDwsFilters, useDwsUrlDeepLinkFilter } from './useDwsFilters'
 import { FlagAnalysisShell } from '../dm/FlagAnalysisShell'
 import { useDwsPageAnalysisShell } from './useDwsPageAnalysisShell'
@@ -41,6 +42,7 @@ export function OverviewSummaryPage({ onNav, embedMode }: { onNav?: (key: NavKey
   const [rebuildBusy, setRebuildBusy] = useState(false)
   const [rebuildMsg, setRebuildMsg] = useState<string | null>(null)
   const [drillOpen, setDrillOpen] = useState(false)
+  const [kpiDrill, setKpiDrill] = useState<'red' | 'quality' | null>(null)
   const drillUi = t.invoiceDetailDrillUi
 
   const onHostReturn = useCallback(
@@ -190,21 +192,47 @@ export function OverviewSummaryPage({ onNav, embedMode }: { onNav?: (key: NavKey
           </button>
         </div>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {[
-            { label: ui.kpiTotalNet, value: formatDwsAmount(summary?.total_net_jshj) },
-            { label: ui.kpiInvoiceCnt, value: summary ? String(summary.invoice_cnt) : '—' },
-            { label: ui.kpiSupplierCnt, value: summary ? String(summary.supplier_cnt) : '—' },
-            { label: ui.kpiQualityScore, value: summary ? summary.avg_quality_score.toFixed(1) : '—' },
-            { label: ui.kpiOutputNet, value: formatDwsAmount(summary?.output_net_jshj) },
-            { label: ui.kpiInputNet, value: formatDwsAmount(summary?.input_net_jshj) },
-            { label: ui.kpiRedCnt, value: summary ? String(summary.red_cnt) : '—' },
-            { label: ui.kpiQualityIssues, value: summary ? String(summary.quality_issue_cnt) : '—' },
-          ].map((item) => (
-            <div key={item.label} className="rounded-sm border border-border-light bg-[#fafbfd] px-3 py-2.5">
-              <div className="text-il-label text-text-3">{item.label}</div>
-              <div className="mt-1 text-[16px] font-semibold tabular-nums text-text">{item.value}</div>
-            </div>
-          ))}
+          {(
+            [
+              { key: 'net', label: ui.kpiTotalNet, value: formatDwsAmount(summary?.total_net_jshj), drill: null },
+              { key: 'cnt', label: ui.kpiInvoiceCnt, value: summary ? String(summary.invoice_cnt) : '—', drill: null },
+              { key: 'sup', label: ui.kpiSupplierCnt, value: summary ? String(summary.supplier_cnt) : '—', drill: null },
+              {
+                key: 'score',
+                label: ui.kpiQualityScore,
+                value: summary ? summary.avg_quality_score.toFixed(1) : '—',
+                drill: null,
+              },
+              { key: 'out', label: ui.kpiOutputNet, value: formatDwsAmount(summary?.output_net_jshj), drill: null },
+              { key: 'in', label: ui.kpiInputNet, value: formatDwsAmount(summary?.input_net_jshj), drill: null },
+              { key: 'red', label: ui.kpiRedCnt, value: summary ? String(summary.red_cnt) : '—', drill: 'red' as const },
+              {
+                key: 'quality',
+                label: ui.kpiQualityIssues,
+                value: summary ? String(summary.quality_issue_cnt) : '—',
+                drill: 'quality' as const,
+              },
+            ] as const
+          ).map((item) =>
+            item.drill ? (
+              <button
+                key={item.key}
+                type="button"
+                className="w-full rounded-sm border border-border-light bg-[#fafbfd] px-3 py-2.5 text-left hover:border-accent disabled:opacity-60"
+                disabled={!summary || loading || !f.effectiveYear}
+                onClick={() => setKpiDrill(item.drill)}
+              >
+                <div className="text-il-label text-text-3">{item.label}</div>
+                <div className="mt-1 text-[16px] font-semibold tabular-nums text-accent">{item.value}</div>
+                <div className="mt-0.5 text-il-meta text-accent">{ui.kpiHeaderClickHint}</div>
+              </button>
+            ) : (
+              <div key={item.key} className="rounded-sm border border-border-light bg-[#fafbfd] px-3 py-2.5">
+                <div className="text-il-label text-text-3">{item.label}</div>
+                <div className="mt-1 text-[16px] font-semibold tabular-nums text-text">{item.value}</div>
+              </div>
+            ),
+          )}
         </div>
       </Card>
 
@@ -216,6 +244,19 @@ export function OverviewSummaryPage({ onNav, embedMode }: { onNav?: (key: NavKey
           statYear: f.effectiveYear,
           entityId: f.entityId.trim() || undefined,
           ...deepLink.timeFilterParams,
+        }}
+      />
+      <KpiHeaderDrillPanel
+        open={kpiDrill != null}
+        onClose={() => setKpiDrill(null)}
+        mode={kpiDrill ?? 'red'}
+        cardCount={kpiDrill === 'quality' ? (summary?.quality_issue_cnt ?? 0) : (summary?.red_cnt ?? 0)}
+        filters={{
+          statYear: f.effectiveYear,
+          entityId: f.entityId.trim() || undefined,
+          statMonth: deepLink.timeFilterParams.statMonth,
+          dateFrom: deepLink.timeFilterParams.dateFrom,
+          dateTo: deepLink.timeFilterParams.dateTo,
         }}
       />
     </div>

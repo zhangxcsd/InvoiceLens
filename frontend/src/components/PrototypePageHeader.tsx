@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { useState } from 'react'
 
-/** plain：页顶说明段落；callout：浅蓝提示条；compact：小号次色说明（原折叠区默认样式） */
+/** plain / compact：页顶与折叠说明统一为注释档（il-meta）；callout：浅蓝提示条 */
 export type PrototypePageHeaderBodyTone = 'plain' | 'callout' | 'compact'
 
 const DEFAULT_EXPAND_LABEL = '查看更多说明'
@@ -9,10 +9,13 @@ const DEFAULT_COLLAPSE_LABEL = '收起说明'
 
 type PrototypePageHeaderProps = {
   title: string
-  /** 空字符串则不占位；开启折叠时与 note 合并，不再单独常驻展示 */
+  /**
+   * 页顶常驻短说明。若同时提供 note 且开启折叠：description 常驻，仅 note 可展开。
+   * 若只有 description 且开启折叠：整段收入「查看更多说明」。
+   */
   description?: string
   descriptionTone?: PrototypePageHeaderBodyTone
-  /** 折叠说明正文；与 description 合并为一条，默认折叠 */
+  /** 可折叠补充说明；有 description 时不与之合并 */
   note?: string
   /** 展开后正文的展示样式；默认 compact */
   noteTone?: PrototypePageHeaderBodyTone
@@ -25,10 +28,9 @@ type PrototypePageHeaderProps = {
   showExpandableNote?: boolean
 }
 
-type BodyLayout = 'default' | 'fullWidth'
-
-function renderBody(text: string, t: PrototypePageHeaderBodyTone, layout: BodyLayout = 'default'): ReactNode {
-  const widthCls = layout === 'fullWidth' ? 'w-full max-w-none' : 'max-w-[920px]'
+function renderBody(text: string, t: PrototypePageHeaderBodyTone): ReactNode {
+  // 说明注释满宽铺开，避免 max-w 造成右侧留白与提前断行（见 docs/frontend-typography.md §7.2）
+  const widthCls = 'w-full max-w-none'
 
   if (t === 'callout') {
     return (
@@ -42,15 +44,9 @@ function renderBody(text: string, t: PrototypePageHeaderBodyTone, layout: BodyLa
       </div>
     )
   }
-  if (t === 'compact') {
-    return (
-      <p className={['mt-2 text-il-meta leading-relaxed text-text-3', widthCls].join(' ')}>
-        {text}
-      </p>
-    )
-  }
+  // plain 与 compact 同为注释档：字号/字色一致，仅语义别名保留兼容
   return (
-    <p className={['mt-2 text-il-page-desc leading-relaxed text-text-2', widthCls].join(' ')}>
+    <p className={['mt-2 text-il-meta leading-relaxed text-text-3', widthCls].join(' ')}>
       {text}
     </p>
   )
@@ -65,8 +61,9 @@ export function PrototypePageHeader(props: PrototypePageHeaderProps) {
   const desc = (props.description ?? '').trim()
   const noteRaw = (props.note ?? '').trim()
   const noteTone = props.noteTone ?? 'compact'
-  const collapsibleText = collapsible ? [desc, noteRaw].filter(Boolean).join(' ') : noteRaw
-  const staticDesc = collapsible ? '' : desc
+  // 同时有 description + note：常驻短说明，只折叠 note；仅有其中一项时仍整段可折叠
+  const staticDesc = !collapsible ? desc : noteRaw && desc ? desc : ''
+  const collapsibleText = collapsible ? (noteRaw || desc) : ''
   const staticTone = props.descriptionTone ?? 'plain'
   const showToggle = collapsible && collapsibleText.length > 0
 
@@ -94,7 +91,7 @@ export function PrototypePageHeader(props: PrototypePageHeaderProps) {
         {props.actions ? <div className="flex shrink-0 items-center gap-2">{props.actions}</div> : null}
       </div>
       {staticDesc ? renderBody(staticDesc, staticTone) : null}
-      {showTips && collapsibleText ? renderBody(collapsibleText, noteTone, 'fullWidth') : null}
+      {showTips && collapsibleText ? renderBody(collapsibleText, noteTone) : null}
     </div>
   )
 }

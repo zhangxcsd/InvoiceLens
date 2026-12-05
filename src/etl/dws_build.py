@@ -12,15 +12,18 @@ import uuid
 from datetime import datetime
 from typing import Any, Callable
 
+from src.etl.invoice_kpi_sql import (
+    IS_CANCEL as _IS_CANCEL,
+    IS_ORPHAN_RED as _IS_ORPHAN_RED,
+    IS_RED as _IS_RED,
+    IS_UNBALANCED as _IS_UNBALANCED,
+    NET_AMT as _NET_AMT,
+    NORM_TAX as _NORM_TAX,
+)
+
 logger = logging.getLogger(__name__)
 
 ProgressFn = Callable[[str, str], None] | None
-
-_NORM_TAX = "upper(regexp_replace(trim(COALESCE({col}, '')), '[\\s-]+', '', 'g'))"
-_NET_AMT = "COALESCE(h.net_jshj, h.jshj, 0)"
-_FPZT_NORMAL = "coalesce(nullif(trim(cast(h.fpzt AS VARCHAR)), ''), '正常') = '正常'"
-_IS_RED = f"({ _NET_AMT } < 0 OR COALESCE(h.is_orphan_red, FALSE))"
-_IS_CANCEL = "(coalesce(nullif(trim(cast(h.fpzt AS VARCHAR)), ''), '正常') <> '正常' OR COALESCE(h.net_calc_status, '') = '已作废')"
 
 
 def _make_run_id(prefix: str = "dws_refresh") -> str:
@@ -381,11 +384,13 @@ def _refresh_quality(conn: Any, stat_year: int) -> int:
                 h.entity_id,
                 max(h.entity_name) AS entity_name,
                 count(*)::INT AS header_total,
-                sum(CASE WHEN coalesce(h.is_balanced, '未校验') NOT IN ('平账', '差异可接受', '强制通过') THEN 1 ELSE 0 END)::INT AS header_unbalanced,
+                -- 审计含义：不平账张数，判定与概览「不平账」下钻相同
+                sum(CASE WHEN {_IS_UNBALANCED} THEN 1 ELSE 0 END)::INT AS header_unbalanced,
                 sum(CASE WHEN coalesce(d.cnt, 0) = 0 THEN 1 ELSE 0 END)::INT AS header_missing_detail,
                 sum(CASE WHEN length(trim(COALESCE(h.raw_tax, ''))) < 15 THEN 1 ELSE 0 END)::INT AS header_invalid_tax_no,
                 coalesce(sum(d.cnt), 0)::INT AS detail_total,
-                sum(CASE WHEN h.is_orphan_red THEN 1 ELSE 0 END)::INT AS unmatched_red_cnt,
+                -- 审计含义：孤立红票张数，不排除作废；与概览「孤立红票」下钻相同
+                sum(CASE WHEN {_IS_ORPHAN_RED} THEN 1 ELSE 0 END)::INT AS unmatched_red_cnt,
                 sum(CASE WHEN h.is_fully_reversed THEN 1 ELSE 0 END)::INT AS fully_reversed_cnt,
                 coalesce(sum(d.null_ssfl), 0)::INT AS detail_null_ssflbm
             FROM hdr h

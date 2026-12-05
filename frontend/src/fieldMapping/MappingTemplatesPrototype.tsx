@@ -346,16 +346,8 @@ export function MappingTemplatesPrototype({ onNavMapping }: Props) {
       <div className="mb-5 shrink-0">
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <span className="text-il-page-title font-semibold text-text">{ui.templatesPageTitle}</span>
-          <span
-            className={[
-              'rounded border px-2 py-0.5 text-il-soon',
-              loadErr ? 'border-danger/30 bg-[#fff5f5] text-danger' : 'border-[#c8dff7] bg-[#f0f7ff] text-accent-mid',
-            ].join(' ')}
-          >
-            {loadErr ? ui.sourceOffline : ui.sourceLive}
-          </span>
         </div>
-        <p className="max-w-3xl text-il-page-desc leading-relaxed text-text-2">{ui.templatesPageBody}</p>
+        <p className="w-full text-il-meta leading-relaxed text-text-3">{ui.templatesPageBody}</p>
       </div>
 
       <div className="mb-4 shrink-0 rounded-[10px] border border-border-light bg-[#fafbfc] px-4 py-3 text-il-meta leading-relaxed text-text-2">

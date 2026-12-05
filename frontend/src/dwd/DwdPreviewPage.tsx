@@ -84,7 +84,6 @@ export function DwdPreviewPage(props: { onNav: (k: NavKey) => void }) {
   const [autoLoadedKey, setAutoLoadedKey] = useState('')
 
   const [deleteDialog, setDeleteDialog] = useState<'session' | 'batch' | null>(null)
-  const [deleteAck, setDeleteAck] = useState(false)
   const [batchConfirmInput, setBatchConfirmInput] = useState('')
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
@@ -392,13 +391,11 @@ export function DwdPreviewPage(props: { onNav: (k: NavKey) => void }) {
       return
     }
     setDeleteError(null)
-    setDeleteAck(false)
     setDeleteDialog('session')
   }
 
   const openDeleteBatch = () => {
     setDeleteError(null)
-    setDeleteAck(false)
     setBatchConfirmInput('')
     setDeleteDialog('batch')
   }
@@ -407,16 +404,11 @@ export function DwdPreviewPage(props: { onNav: (k: NavKey) => void }) {
     if (deleteBusy) return
     setDeleteDialog(null)
     setDeleteError(null)
-    setDeleteAck(false)
     setBatchConfirmInput('')
   }
 
   const runDelete = async () => {
     if (!batchId || !deleteDialog) return
-    if (!deleteAck) {
-      setDeleteError(t.dwdPreviewUi.deleteNeedAck)
-      return
-    }
     if (deleteDialog === 'batch' && batchConfirmInput.trim() !== batchId.trim()) {
       setDeleteError(t.dwdPreviewUi.deleteConfirmMismatch)
       return
@@ -445,7 +437,6 @@ export function DwdPreviewPage(props: { onNav: (k: NavKey) => void }) {
         return
       }
       setDeleteDialog(null)
-      setDeleteAck(false)
       setBatchConfirmInput('')
       clearTableAfterMutation()
       await loadBatchList()
@@ -791,7 +782,7 @@ export function DwdPreviewPage(props: { onNav: (k: NavKey) => void }) {
                   <button
                     type="button"
                     disabled={pageBusy}
-                    className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent disabled:opacity-50"
+                    className="rounded-[7px] bg-accent px-3 py-1.5 text-il-btn font-medium text-white hover:bg-accent-mid disabled:opacity-50"
                     onClick={onLoadMore}
                   >
                     {pageBusy ? t.dwdPreviewUi.loading : t.dwdPreviewUi.loadMore}
@@ -871,15 +862,6 @@ export function DwdPreviewPage(props: { onNav: (k: NavKey) => void }) {
                     />
                   </label>
                 ) : null}
-                <label className="mb-4 flex cursor-pointer items-start gap-2 text-il-meta text-text-2">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={deleteAck}
-                    onChange={(e) => setDeleteAck(e.target.checked)}
-                  />
-                  <span>{t.dwdPreviewUi.deleteAckCheckbox}</span>
-                </label>
                 {deleteError ? (
                   <p className="mb-3 rounded-[6px] border border-danger/30 bg-[#fff5f5] px-2.5 py-2 text-il-meta text-danger">
                     {t.dwdPreviewUi.deleteErrorPrefix}：{deleteError}

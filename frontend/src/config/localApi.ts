@@ -1535,6 +1535,24 @@ export async function postOdsOpenDir(signal?: AbortSignal): Promise<{
   return (await res.json().catch(() => ({ ok: false }))) as any
 }
 
+/** 本机 API：用系统默认程序打开本机 Excel 文件（仅 .xlsx/.xls/.xlsm/.xlsb） */
+export async function postOpenLocalFile(params: {
+  path: string
+  signal?: AbortSignal
+}): Promise<{
+  ok: boolean
+  path?: string
+  error?: { message?: string; detail?: string; exception_type?: string }
+}> {
+  const res = await apiFetch('/api/local-file/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: params.path }),
+    signal: params.signal,
+  })
+  return (await res.json().catch(() => ({ ok: false }))) as any
+}
+
 export type FormatPrecheckApiResult = {
   ok: boolean
   passed?: boolean
@@ -1802,6 +1820,7 @@ export type OdsInventoryTableTypeRow = {
   session_count: number
 }
 
+/** 会话级明细（概览第三块默认展示） */
 export type OdsInventoryRejectSample = {
   seq_no?: number | string | null
   sheet?: string
@@ -1838,7 +1857,7 @@ export type OdsInventorySessionRow = {
   fail_count: number
   warn_count: number
   parquet_path_count: number
-  /** 该会话内按表类型拆分的路径数；筛选态用于展示「本表 / 会话」 */
+  /** 该会话内按表类型拆分的路径数；概览筛选用，不在会话摘要表展示 */
   paths_by_table_type: Record<string, number>
   table_type_count: number
   table_types: string[]
@@ -8275,6 +8294,104 @@ export async function fetchDwsInvoiceDetailList(
 
 export function dwsInvoiceDetailExportUrl(params: DwsInvoiceDetailFilters): string {
   return apiUrl(`/api/dws/invoice-detail/export?${buildInvoiceDetailQuery(params).toString()}`)
+}
+
+export type KpiHeaderSlice = 'red' | 'unbalanced' | 'orphan_red'
+
+export type KpiHeaderDrillRow = {
+  role_type: string
+  header_uuid: string
+  sdfphm: string
+  fpdm: string
+  fphm: string
+  kprq: string
+  fpzt: string
+  xfmc: string
+  xfsbh: string
+  gfmc: string
+  gfsbh: string
+  net_jshj: number
+  jshj: number
+  is_balanced: string
+  is_orphan_red: boolean
+}
+
+export type KpiHeaderDrillFilters = {
+  statYear: string
+  slice: KpiHeaderSlice
+  entityId?: string
+  statMonth?: string
+  dateFrom?: string
+  dateTo?: string
+}
+
+function buildKpiHeaderQuery(params: KpiHeaderDrillFilters & { limit?: number; offset?: number }) {
+  const sp = new URLSearchParams()
+  sp.set('stat_year', params.statYear.trim())
+  sp.set('slice', params.slice)
+  if (params.entityId?.trim()) sp.set('entity_id', params.entityId.trim())
+  if (params.statMonth?.trim()) sp.set('stat_month', params.statMonth.trim())
+  if (params.dateFrom?.trim()) sp.set('date_from', params.dateFrom.trim())
+  if (params.dateTo?.trim()) sp.set('date_to', params.dateTo.trim())
+  if (params.limit != null) sp.set('limit', String(params.limit))
+  if (params.offset != null) sp.set('offset', String(params.offset))
+  return sp
+}
+
+export async function fetchKpiHeaderList(
+  params: KpiHeaderDrillFilters & { limit?: number; offset?: number },
+  signal?: AbortSignal,
+): Promise<{
+  ok: boolean
+  aborted?: boolean
+  total?: number
+  role_hit_cnt?: number
+  distinct_invoice_cnt?: number
+  unbalanced_role_hit_cnt?: number
+  orphan_role_hit_cnt?: number
+  rows?: KpiHeaderDrillRow[]
+  error?: { message?: string }
+}> {
+  const sp = buildKpiHeaderQuery(params)
+  try {
+    const res = await apiFetch(`/api/dws/kpi-header/list?${sp.toString()}`, { signal })
+    const json = (await res.json().catch(() => ({}))) as any
+    if (!res.ok || !json?.ok) return { ok: false, error: json?.error ?? { message: `HTTP ${res.status}` } }
+    const rows: KpiHeaderDrillRow[] = (json.rows ?? []).map((x: any) => ({
+      role_type: String(x?.role_type ?? ''),
+      header_uuid: String(x?.header_uuid ?? ''),
+      sdfphm: String(x?.sdfphm ?? ''),
+      fpdm: String(x?.fpdm ?? ''),
+      fphm: String(x?.fphm ?? ''),
+      kprq: String(x?.kprq ?? ''),
+      fpzt: String(x?.fpzt ?? ''),
+      xfmc: String(x?.xfmc ?? ''),
+      xfsbh: String(x?.xfsbh ?? ''),
+      gfmc: String(x?.gfmc ?? ''),
+      gfsbh: String(x?.gfsbh ?? ''),
+      net_jshj: Number(x?.net_jshj ?? 0),
+      jshj: Number(x?.jshj ?? 0),
+      is_balanced: String(x?.is_balanced ?? ''),
+      is_orphan_red: Boolean(x?.is_orphan_red),
+    }))
+    return {
+      ok: true,
+      total: Number(json.total ?? 0),
+      role_hit_cnt: Number(json.role_hit_cnt ?? json.total ?? 0),
+      distinct_invoice_cnt: Number(json.distinct_invoice_cnt ?? 0),
+      unbalanced_role_hit_cnt:
+        json.unbalanced_role_hit_cnt != null ? Number(json.unbalanced_role_hit_cnt) : undefined,
+      orphan_role_hit_cnt: json.orphan_role_hit_cnt != null ? Number(json.orphan_role_hit_cnt) : undefined,
+      rows,
+    }
+  } catch (e) {
+    if (isFetchAbortError(e)) return { ok: false, aborted: true }
+    return { ok: false, error: { message: e instanceof Error ? e.message : '网络错误' } }
+  }
+}
+
+export function kpiHeaderExportUrl(params: KpiHeaderDrillFilters): string {
+  return apiUrl(`/api/dws/kpi-header/export?${buildKpiHeaderQuery(params).toString()}`)
 }
 
 export async function fetchDwsSupplierChurn(

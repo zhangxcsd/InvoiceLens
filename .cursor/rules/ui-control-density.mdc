@@ -1,0 +1,29 @@
+---
+description: InvoiceLens 筛选条/KPI 控件密度与宽度——按信息角色定宽，不按剩余空间拉满
+globs: frontend/**/*.{ts,tsx,css}
+alwaysApply: false
+---
+
+# UI 控件密度与宽度（必须遵守）
+
+完整约定见 **`docs/frontend-control-density.md`**（可复用原则 + 本项目落点）。字号 token 仍以 `docs/frontend-typography.md` 为准。
+
+修改 `frontend/` 中筛选条、工具条、KPI/指标格、表类型 Tab 带时：
+
+## 主原则
+
+**带宽按职责分配，空白用来分组，不用来填满。** 控件宽度与字号按信息角色定，禁止为填空白而 `flex-1` / 均分拉满。
+
+## 硬性要点
+
+1. **同带同级**：紧凑筛选带内 Tab / 搜索 / 下拉字号同档（通常 `text-il-input`），勿混用更大档让单项突兀。
+2. **短槽短内容、长槽长内容**：关键词搜索固定短宽；长文件名类下拉给更宽 `min-w`；禁止同带一律 `flex-1`。
+3. **可变文案固定槽**：技术 key 等用固定宽 + `truncate` + `title`，避免切换时布局跳动。
+4. **组间 > 组内**：标签贴控件用较小 gap；筛选组之间用更大 gap（如 `gap-2` vs `gap-4`）。
+5. **单维单入口**：Tab 已能切换时勿再叠同义下拉。
+6. **KPI 不定宽拉满**：指标格用 `shrink-0` + `min-w-*`，禁止默认 `flex-1` 造成空框。
+
+## 参考实现
+
+- `frontend/src/import/DataPreviewPage.tsx`
+- `frontend/src/import/OdsOverviewPage.tsx`

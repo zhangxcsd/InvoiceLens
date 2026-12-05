@@ -7,7 +7,10 @@ export type SidebarBranchId =
   | 'wizard'
   | 'dim'
   | 'org'
-  | 'audited'
+  | 'org_year_scope'
+  | 'org_registry'
+  | 'org_hier_view'
+  | 'org_invoice_align'
   | 'tax'
   | 'dict'
   | 'factory'
@@ -33,19 +36,30 @@ const ORG_HIER_ALIASES = [
   'dim_org_diff',
 ] as const satisfies readonly NavKey[]
 
-const AUDITED_NAVS = [
+const ORG_YEAR_SCOPE_NAVS = [
   'dim_level1_enterprise_year',
   'dim_enterprise_year_roster',
+] as const satisfies readonly NavKey[]
+
+const ORG_REGISTRY_NAVS = [
   'dim_audited_registry',
   'dim_audited_contribution',
-  ...ORG_HIER_ALIASES,
+] as const satisfies readonly NavKey[]
+
+const ORG_HIER_VIEW_NAVS = [...ORG_HIER_ALIASES] as const satisfies readonly NavKey[]
+
+const ORG_INVOICE_ALIGN_NAVS = [
   'dim_audited_invoice_link',
   'dim_invoice_to_audited_enterprise',
 ] as const satisfies readonly NavKey[]
 
+/** 企业组织维度下叶子（四分区分区为同级可展开文件夹，不再套「被审企业组织」） */
 const ORG_NAVS = [
   'dim_org_sys',
-  ...AUDITED_NAVS,
+  ...ORG_YEAR_SCOPE_NAVS,
+  ...ORG_REGISTRY_NAVS,
+  ...ORG_HIER_VIEW_NAVS,
+  ...ORG_INVOICE_ALIGN_NAVS,
   'dim_audit_related_library',
   'dim_enterprise_library',
 ] as const satisfies readonly NavKey[]
@@ -93,7 +107,10 @@ const BRANCH_NAVS: Record<SidebarBranchId, readonly NavKey[]> = {
   wizard: WIZARD_NAVS,
   dim: [...ORG_NAVS, ...TAX_DIM_NAVS, ...DICT_NAVS, 'dim_version'],
   org: ORG_NAVS,
-  audited: AUDITED_NAVS,
+  org_year_scope: ORG_YEAR_SCOPE_NAVS,
+  org_registry: ORG_REGISTRY_NAVS,
+  org_hier_view: ORG_HIER_VIEW_NAVS,
+  org_invoice_align: ORG_INVOICE_ALIGN_NAVS,
   tax: TAX_DIM_NAVS,
   dict: DICT_NAVS,
   factory: [...PROCESSING_NAVS, 'import_history', ...QUALITY_NAVS],
@@ -132,4 +149,12 @@ const BRANCH_NAVS: Record<SidebarBranchId, readonly NavKey[]> = {
 /** 当前页是否落在该侧栏分组的子孙叶子下（用于父级「当前分支」高亮） */
 export function sidebarBranchContains(branch: SidebarBranchId, nav: NavKey): boolean {
   return (BRANCH_NAVS[branch] as readonly NavKey[]).includes(nav)
+}
+
+/**
+ * 增删可展开功能组时：在 BRANCH_NAVS 登记子孙 NavKey，侧栏挂载时传
+ * `inBranch: parentInBranch(branchId)`；焦点样式统一见 `sidebarNavFocus.ts`。
+ */
+export function listSidebarBranchNavs(branch: SidebarBranchId): readonly NavKey[] {
+  return BRANCH_NAVS[branch]
 }

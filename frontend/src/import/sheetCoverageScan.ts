@@ -5,6 +5,8 @@ import { sheetNameMatchesTarget } from './formatPrecheckInvoice'
 
 export type FileSheetCoverageDetail = {
   fileName: string
+  /** 本机绝对路径（路径直读队列）；浏览器上传时可能为空 */
+  absolutePath?: string
   ok: boolean
   error?: string
   allSheetNames: string[]
@@ -19,7 +21,7 @@ export type AggregatedSheetCoverage = {
   /** 全局：类型 key → 出现过的实际工作表名（去重、按 zh 排序） */
   globalHitsByKey: Record<string, string[]>
   /** 未在已知类型中识别的物理表（含来源文件） */
-  globalUnmatched: { file: string; sheet: string }[]
+  globalUnmatched: { file: string; sheet: string; absolutePath?: string }[]
 }
 
 function sortZh(a: string, b: string): number {
@@ -37,7 +39,7 @@ function finalizeAggregate(
   const globalSets: Record<string, Set<string>> = {}
   for (const k of keys) globalSets[k] = new Set()
 
-  const globalUnmatched: { file: string; sheet: string }[] = []
+  const globalUnmatched: AggregatedSheetCoverage['globalUnmatched'] = []
 
   for (const d of perFile) {
     if (!d.ok) continue
@@ -47,7 +49,11 @@ function finalizeAggregate(
       for (const n of names) s.add(n)
     }
     for (const sn of d.unmatchedInFile) {
-      globalUnmatched.push({ file: d.fileName, sheet: sn })
+      globalUnmatched.push({
+        file: d.fileName,
+        sheet: sn,
+        absolutePath: d.absolutePath,
+      })
     }
   }
 
@@ -163,6 +169,7 @@ export async function aggregateSheetCoverage(
     if (!file) {
       perFile.push({
         fileName: queueExcelName(row) || row.absolutePath || row.pathLabel || `file-${i + 1}`,
+        absolutePath: (row.absolutePath ?? '').trim() || undefined,
         ok: false,
         error: '无浏览器 File，请改用本机 API 路径扫描',
         allSheetNames: [],
@@ -172,7 +179,11 @@ export async function aggregateSheetCoverage(
       onProgress?.(i + 1, total)
       continue
     }
-    perFile.push(await scanOneWorkbookSheetCoverage(file, keys))
+    const detail = await scanOneWorkbookSheetCoverage(file, keys)
+    perFile.push({
+      ...detail,
+      absolutePath: (row.absolutePath ?? '').trim() || undefined,
+    })
     onProgress?.(i + 1, total)
   }
 
@@ -218,6 +229,7 @@ export async function aggregateSheetCoverageByPath(
       if (!res.ok) {
         perFile.push({
           fileName: name,
+          absolutePath: abs,
           ok: false,
           error: res.error?.message || '本机 Sheet 覆盖扫描失败',
           allSheetNames: [],
@@ -229,6 +241,7 @@ export async function aggregateSheetCoverageByPath(
         if (!one) {
           perFile.push({
             fileName: name,
+            absolutePath: abs,
             ok: false,
             error: '本机 API 未返回文件结果',
             allSheetNames: [],
@@ -242,8 +255,10 @@ export async function aggregateSheetCoverageByPath(
             const arr = hitsRaw[k]
             hitsByKey[k] = Array.isArray(arr) ? [...arr].sort(sortZh) : []
           }
+          const resolvedPath = String(one.path || abs).trim() || abs
           perFile.push({
             fileName: String(one.file_name || name),
+            absolutePath: resolvedPath,
             ok: one.ok === true,
             error: one.ok === true ? undefined : one.error || '扫描失败',
             allSheetNames: [...(one.all_sheet_names || [])],
@@ -256,6 +271,7 @@ export async function aggregateSheetCoverageByPath(
       const msg = e instanceof Error ? e.message : String(e)
       perFile.push({
         fileName: name,
+        absolutePath: abs,
         ok: false,
         error: `本机 Sheet 覆盖扫描异常：${msg}`,
         allSheetNames: [],

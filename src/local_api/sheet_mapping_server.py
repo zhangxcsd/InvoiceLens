@@ -522,6 +522,72 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, payload, cors=True)
         return False
 
+    def _kpi_header_query(self, parsed: Any) -> dict[str, Any]:
+        qs = parse_qs(parsed.query or "")
+
+        def one(key: str, default: str = "") -> str:
+            return (qs.get(key, [default])[0] or default).strip()
+
+        return {
+            "stat_year": one("stat_year") or None,
+            "entity_id": one("entity_id") or None,
+            "stat_month": one("stat_month") or None,
+            "date_from": one("date_from") or None,
+            "date_to": one("date_to") or None,
+            "slice_name": one("slice") or None,
+            "limit": one("limit", "50"),
+            "offset": one("offset", "0"),
+        }
+
+    def _serve_dws_kpi_header_list(self, parsed: Any) -> None:
+        q = self._kpi_header_query(parsed)
+        try:
+            from db.duckdb_conn import get_conn
+            from db.schema_sqlfiles import init_all_tables
+            from src.local_api.dws_kpi_header_api import api_dws_kpi_header_list
+
+            conn = get_conn()
+            init_all_tables(conn)
+            payload = api_dws_kpi_header_list(
+                conn,
+                stat_year=q["stat_year"],
+                slice_name=q["slice_name"],
+                entity_id=q["entity_id"],
+                stat_month=q["stat_month"],
+                date_from=q["date_from"],
+                date_to=q["date_to"],
+                limit=int(q["limit"]) if str(q["limit"]).isdigit() else 50,
+                offset=int(q["offset"]) if str(q["offset"]).isdigit() else 0,
+            )
+            self._send(200 if payload.get("ok") else 400, payload)
+        except Exception as exc:
+            self._send(500, {"ok": False, "error": {"message": str(exc), "exception_type": type(exc).__name__}})
+
+    def _serve_dws_kpi_header_export(self, parsed: Any) -> None:
+        q = self._kpi_header_query(parsed)
+        try:
+            from db.duckdb_conn import get_conn
+            from db.schema_sqlfiles import init_all_tables
+            from src.local_api.dws_kpi_header_api import api_dws_kpi_header_export
+
+            conn = get_conn()
+            init_all_tables(conn)
+            status, body, ctype, fname = api_dws_kpi_header_export(
+                conn,
+                stat_year=q["stat_year"],
+                slice_name=q["slice_name"],
+                entity_id=q["entity_id"],
+                stat_month=q["stat_month"],
+                date_from=q["date_from"],
+                date_to=q["date_to"],
+            )
+            if isinstance(body, dict):
+                self._send(status, body)
+            else:
+                self._send_file(status, body, content_type=ctype, filename=fname or "kpi_header.csv")
+        except Exception as exc:
+            self._send(500, {"ok": False, "error": {"message": str(exc), "exception_type": type(exc).__name__}})
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/")
@@ -3646,6 +3712,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"ok": False, "error": {"message": str(exc), "exception_type": type(exc).__name__}})
             return
 
+        if path == "/api/dws/kpi-header/list":
+            self._serve_dws_kpi_header_list(parsed)
+            return
+
+        if path == "/api/dws/kpi-header/export":
+            self._serve_dws_kpi_header_export(parsed)
+            return
+
         if path == "/api/dws/invoice-detail/list":
             qs = parse_qs(parsed.query or "")
             stat_year = (qs.get("stat_year", [""])[0] or "").strip() or None
@@ -5253,6 +5327,30 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200 if payload.get("ok") else 400, payload)
             return
 
+        if path == "/api/local-file/open":
+            # 本机路径：用系统默认程序打开已存在的 Excel 文件（格式预检覆盖分析点文件名）
+            body = self._read_json()
+            raw = body.get("path") or body.get("file_path") or body.get("excel_path") or ""
+            file_path = str(raw).strip() if raw is not None else ""
+            if not file_path:
+                self._send(400, {"ok": False, "error": {"message": "path 不能为空"}})
+                return
+            try:
+                from src.local_api.native_dialogs import open_path_with_default_app
+
+                payload = open_path_with_default_app(file_path)
+            except Exception as exc:
+                payload = {
+                    "ok": False,
+                    "error": {
+                        "message": "打开本机文件失败",
+                        "exception_type": type(exc).__name__,
+                        "detail": str(exc),
+                    },
+                }
+            self._send(200 if payload.get("ok") else 400, payload)
+            return
+
         if path == "/api/ods-preview/delete":
             body = self._read_json()
             scope = str(body.get("scope") or "").strip().lower()
@@ -6417,6 +6515,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200 if payload.get("ok") else 400, payload)
             except Exception as exc:
                 self._send(500, {"ok": False, "error": {"message": str(exc), "exception_type": type(exc).__name__}})
+            return
+
+        if path == "/api/dws/kpi-header/list":
+            self._serve_dws_kpi_header_list(parsed)
+            return
+
+        if path == "/api/dws/kpi-header/export":
+            self._serve_dws_kpi_header_export(parsed)
             return
 
         if path == "/api/dws/invoice-detail/list":

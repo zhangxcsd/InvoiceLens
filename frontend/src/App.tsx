@@ -14,6 +14,11 @@ import { ImportProgressStatusBar } from './import/ImportProgressStatusBar'
 import { useImportSessionPoller } from './import/useImportSessionPoller'
 import type { NavKey, User } from './types'
 import { sidebarBranchContains, type SidebarBranchId } from './utils/sidebarNavActive'
+import {
+  resolveSidebarFocus,
+  sidebarFocusChildClasses,
+  sidebarFocusParentClasses,
+} from './utils/sidebarNavFocus'
 import { sheetMappingOptionsFallback } from './config/sheetMappingOptions'
 import {
   createImportSessionFromPaths,
@@ -41,10 +46,19 @@ import {
   type FieldMappingConfig,
 } from './import/formatPrecheckInvoice'
 import { validateImportQueueFormat, type FormatQueuePhase } from './import/validateImportQueueFormat'
-import { FormatCheckIssueBlocks } from './import/FormatCheckIssueBlocks'
+import {
+  FormatCheckIssueBlocks,
+  formatStructureIssueCountLabel,
+} from './import/FormatCheckIssueBlocks'
 import { filterOutOfficeLockFiles, queueRowKey } from './import/importQueueUtils'
 import { FormatCheckQueueSizeSummary } from './import/FormatCheckQueueSizeSummary'
-import { summarizeQueueFolderSources } from './import/queueFolderSummary'
+import { QueuePathCell } from './import/QueuePathCell'
+import { OpenLocalExcelName } from './import/OpenLocalExcelName'
+import { openLocalExcelFile } from './import/openLocalExcel'
+import {
+  summarizePathDirectFolderSources,
+  summarizeQueueFolderSources,
+} from './import/queueFolderSummary'
 import type { ImportWizardHandoff } from './import/wizardHandoff'
 import { SheetCoveragePanel } from './import/SheetCoveragePanel'
 import { DataPreviewPage } from './import/DataPreviewPage'
@@ -449,7 +463,10 @@ function Sidebar(props: {
     mapping: false,
     processing: false,
     org: false,
-    audited: false,
+    org_year_scope: false,
+    org_registry: false,
+    org_hier_view: false,
+    org_invoice_align: false,
     tax: false,
     dict: false,
     compare: false,
@@ -503,21 +520,33 @@ function Sidebar(props: {
     )
       return
     setOpenParents((p) => ({ ...p, dim: true }))
-    setOpenChildren((c) => ({ ...c, org: true }))
-    if (
-      props.nav === 'dim_audited_registry' ||
-      props.nav === 'dim_enterprise_year_roster' ||
-      props.nav === 'dim_audited_contribution' ||
-      props.nav === 'dim_audited_invoice_link' ||
-      props.nav === 'dim_invoice_to_audited_enterprise' ||
-      props.nav === 'dim_level1_enterprise_year' ||
-      props.nav === 'dim_org_hier_tree' ||
-      props.nav === 'dim_org_manage' ||
-      props.nav === 'dim_org_equity' ||
-      props.nav === 'dim_org_diff'
-    ) {
-      setOpenChildren((c) => ({ ...c, audited: true }))
-    }
+    setOpenChildren((c) => {
+      const patch: Record<string, boolean> = { org: true }
+      if (
+        props.nav === 'dim_level1_enterprise_year' ||
+        props.nav === 'dim_enterprise_year_roster'
+      ) {
+        patch.org_year_scope = true
+      } else if (
+        props.nav === 'dim_audited_registry' ||
+        props.nav === 'dim_audited_contribution'
+      ) {
+        patch.org_registry = true
+      } else if (
+        props.nav === 'dim_org_hier_tree' ||
+        props.nav === 'dim_org_manage' ||
+        props.nav === 'dim_org_equity' ||
+        props.nav === 'dim_org_diff'
+      ) {
+        patch.org_hier_view = true
+      } else if (
+        props.nav === 'dim_audited_invoice_link' ||
+        props.nav === 'dim_invoice_to_audited_enterprise'
+      ) {
+        patch.org_invoice_align = true
+      }
+      return { ...c, ...patch }
+    })
   }, [props.nav])
 
   useEffect(() => {
@@ -686,32 +715,23 @@ function Sidebar(props: {
     const open = !!openParents[k]
     const inBranch = opts?.inBranch ?? parentInBranch(k)
     const badge = opts?.badge
+    const focus = resolveSidebarFocus({ openable: true, open, inBranch })
+    const focusCls = sidebarFocusParentClasses(focus)
     return (
       <div
         className={[
           'flex items-center gap-2 px-3 py-[7px] text-il-sidebar-parent',
           'cursor-pointer select-none overflow-hidden whitespace-nowrap',
           'border-l-2 transition-[background,color,border-color] duration-100',
-          inBranch
-            ? 'border-l-accent/70 bg-[#EBF4FF]/70 font-semibold text-accent'
-            : open
-              ? 'border-l-transparent bg-[#e3edf9]/80 font-semibold text-text'
-              : 'border-l-transparent font-medium text-text-2',
-          inBranch ? 'hover:bg-[#EBF4FF] hover:text-accent' : 'hover:bg-[#eef4fc] hover:text-text',
+          focusCls.row,
+          focusCls.hover,
           collapsed ? 'justify-center px-0' : '',
         ].join(' ')}
         onClick={() => toggleParent(k)}
         title={collapsed ? label : undefined}
-        aria-current={inBranch ? 'true' : undefined}
+        aria-current={focusCls.ariaCurrent}
       >
-        <span
-          className={[
-            'h-[15px] w-[15px] flex-shrink-0',
-            inBranch || open ? 'opacity-100' : 'opacity-60',
-          ].join(' ')}
-        >
-          {icon}
-        </span>
+        <span className={['h-[15px] w-[15px] flex-shrink-0', focusCls.icon].join(' ')}>{icon}</span>
         <span className={['flex-1 overflow-hidden text-ellipsis', collapsed ? 'opacity-0 w-0 flex-none' : ''].join(' ')}>
           {label}
         </span>
@@ -721,7 +741,7 @@ function Sidebar(props: {
             className={[
               'h-[12px] w-[12px] flex-shrink-0 transition-transform duration-200',
               open ? 'rotate-90' : '',
-              inBranch ? 'opacity-70' : 'opacity-45',
+              focusCls.chevron,
             ].join(' ')}
           />
         ) : null}
@@ -776,7 +796,7 @@ function Sidebar(props: {
       onClick?: () => void
       /** 叶子项选中态（与 navGrand 高亮一致；不与 openable 同用） */
       active?: boolean
-      /** 可展开分组：子孙叶子为当前页时的轻量「当前分支」态 */
+      /** 可展开分组：子孙叶子为当前页时的「当前分支」态 */
       inBranch?: boolean
     },
   ) => {
@@ -784,23 +804,23 @@ function Sidebar(props: {
     const open = !!opts?.open
     const soon = !!opts?.soon
     const onClick = opts?.onClick
-    const active = !!opts?.active && !openable && !soon
-    const inBranch = !!opts?.inBranch && openable && !soon && !active
-    const leafWeight = openable || active ? 'font-medium' : 'font-normal'
+    const focus = resolveSidebarFocus({
+      soon,
+      openable,
+      open,
+      pageActive: !!opts?.active,
+      inBranch: !!opts?.inBranch,
+    })
+    const focusCls = sidebarFocusChildClasses(focus, { openable, soon })
     return (
       <div
         className={[
           'relative flex items-center gap-1.5 px-3 py-[6px] pl-9 text-il-sidebar-child',
-          leafWeight,
+          focusCls.weight,
           'cursor-pointer overflow-hidden whitespace-nowrap',
           'border-l-2 transition-[background,color,border-color] duration-100',
-          active
-            ? 'border-l-accent bg-[#EBF4FF] text-accent'
-            : inBranch
-              ? 'border-l-accent/55 text-accent'
-              : 'border-l-transparent text-text-2',
-          active || inBranch ? '' : 'hover:bg-[#f5f7ff] hover:text-text',
-          soon ? 'opacity-45 cursor-default hover:bg-transparent hover:text-text-2' : '',
+          focusCls.row,
+          focusCls.hover,
         ].join(' ')}
         onClick={() => {
           if (soon) return
@@ -808,24 +828,17 @@ function Sidebar(props: {
           else onClick?.()
         }}
         title={collapsed ? label : undefined}
-        aria-current={active ? 'page' : inBranch ? 'true' : undefined}
+        aria-current={focusCls.ariaCurrent}
       >
         <span className="absolute left-5 top-1/2 h-px w-[7px] -translate-y-1/2 bg-border-light" />
-        <span
-          className={[
-            'h-[11px] w-[11px] flex-shrink-0',
-            active || inBranch ? 'opacity-100' : 'opacity-65',
-          ].join(' ')}
-        >
-          {icon}
-        </span>
+        <span className={['h-[11px] w-[11px] flex-shrink-0', focusCls.icon].join(' ')}>{icon}</span>
         <span className="flex-1 overflow-hidden text-ellipsis">{label}</span>
         {openable ? (
           <IconChevronRight
             className={[
               'h-[10px] w-[10px] flex-shrink-0 transition-transform duration-200',
               open ? 'rotate-90' : '',
-              inBranch ? 'opacity-65' : 'opacity-40',
+              focusCls.chevron,
             ].join(' ')}
           />
         ) : null}
@@ -856,22 +869,22 @@ function Sidebar(props: {
     const open = !!opts?.open
     const soon = !!opts?.soon
     const onClick = opts?.onClick
-    const active = !!opts?.active && !openable && !soon
-    const inBranch = !!opts?.inBranch && openable && !soon && !active
-    const leafWeight = openable || active ? 'font-medium' : 'font-normal'
+    const focus = resolveSidebarFocus({
+      soon,
+      openable,
+      open,
+      pageActive: !!opts?.active,
+      inBranch: !!opts?.inBranch,
+    })
+    const focusCls = sidebarFocusChildClasses(focus, { openable, soon })
     return (
       <div
         className={[
           'relative flex cursor-pointer items-center gap-1.5 px-3 py-[6px] pl-[52px] text-il-sidebar-child',
-          leafWeight,
+          focusCls.weight,
           'overflow-hidden whitespace-nowrap border-l-2 transition-[background,color,border-color] duration-100',
-          active
-            ? 'border-l-accent bg-[#EBF4FF] text-accent'
-            : inBranch
-              ? 'border-l-accent/55 text-accent'
-              : 'border-l-transparent text-text-2',
-          active || inBranch ? '' : 'hover:bg-[#f5f7ff] hover:text-text',
-          soon ? 'cursor-default opacity-45 hover:bg-transparent hover:text-text-2' : '',
+          focusCls.row,
+          focusCls.hover,
         ].join(' ')}
         onClick={() => {
           if (soon) return
@@ -879,14 +892,14 @@ function Sidebar(props: {
           else onClick?.()
         }}
         title={collapsed ? label : undefined}
-        aria-current={active ? 'page' : inBranch ? 'true' : undefined}
+        aria-current={focusCls.ariaCurrent}
       >
         <span className="absolute bottom-0 left-[36px] top-0 w-px bg-border-light" />
         <span className="absolute left-[36px] top-1/2 h-px w-[10px] -translate-y-1/2 bg-border-light" />
         <span
           className={[
             'absolute left-[46px] flex h-[11px] w-[11px] items-center justify-center',
-            active || inBranch ? 'opacity-100' : 'opacity-65',
+            focusCls.icon,
           ].join(' ')}
         >
           {icon}
@@ -897,7 +910,7 @@ function Sidebar(props: {
             className={[
               'h-[10px] w-[10px] flex-shrink-0 transition-transform duration-200',
               open ? 'rotate-90' : '',
-              inBranch ? 'opacity-65' : 'opacity-40',
+              focusCls.chevron,
             ].join(' ')}
           />
         ) : null}
@@ -906,26 +919,6 @@ function Sidebar(props: {
             {t.common.soon}
           </span>
         ) : null}
-      </div>
-    )
-  }
-
-  /** 被审企业组织内不可点击的分组小标题（与 tier: great 叶子同缩进） */
-  const navGroupLabel = (label: string, opts?: { first?: boolean }) => {
-    if (collapsed) return null
-    return (
-      <div
-        className={['relative select-none pointer-events-none', opts?.first ? '' : 'mt-1'].join(' ')}
-        aria-hidden
-      >
-        <span className="absolute bottom-0 left-[52px] top-0 w-px bg-border-light" />
-        {!opts?.first ? (
-          <div className="ml-[56px] mr-3 border-t border-border-light/90" aria-hidden />
-        ) : null}
-        <div className="flex items-center gap-1.5 pl-[56px] pr-3 pb-[1px] pt-[5px]">
-          <span className="h-[10px] w-[2px] flex-shrink-0 rounded-full bg-accent/35" aria-hidden />
-          <span className="text-[9px] font-semibold tracking-[.14em] text-text-3/65">{label}</span>
-        </div>
       </div>
     )
   }
@@ -940,7 +933,7 @@ function Sidebar(props: {
       inProgress?: boolean
       /** 可选：与同级「·」区分层级或能力类型 */
       icon?: React.ReactNode
-      /** 四级叶子（如被审企业组织下）；默认与税收分类等三级子项一致 */
+      /** 更深一层叶子（历史四级）；默认与税收分类等三级子项一致 */
       tier?: 'default' | 'great'
     },
   ) => {
@@ -1100,13 +1093,17 @@ function Sidebar(props: {
                 <IconMiniMap className="h-[11px] w-[11px]" />,
                 { active: props.nav === 'dim_org_sys' },
               )}
-              {navChildDeep('audited', t.sidebar.dimAuditedEnterprise, <IconNetwork className="h-[11px] w-[11px]" />, {
-                openable: true,
-                open: !!openChildren.audited,
-                inBranch: parentInBranch('audited'),
-              })}
-              <div className={openChildren.audited ? 'block' : 'hidden'}>
-                {navGroupLabel(t.sidebar.dimAuditedGroupYearScope, { first: true })}
+              {navChildDeep(
+                'org_year_scope',
+                t.sidebar.dimAuditedGroupYearScope,
+                <IconMiniClock className="h-[11px] w-[11px]" />,
+                {
+                  openable: true,
+                  open: !!openChildren.org_year_scope,
+                  inBranch: parentInBranch('org_year_scope'),
+                },
+              )}
+              <div className={openChildren.org_year_scope ? 'block' : 'hidden'}>
                 {navGrand('dim_level1_enterprise_year', t.sidebar.dimLevel1EnterpriseYear, {
                   active: props.nav === 'dim_level1_enterprise_year',
                   tier: 'great',
@@ -1115,7 +1112,18 @@ function Sidebar(props: {
                   active: props.nav === 'dim_enterprise_year_roster',
                   tier: 'great',
                 })}
-                {navGroupLabel(t.sidebar.dimAuditedGroupRegistry)}
+              </div>
+              {navChildDeep(
+                'org_registry',
+                t.sidebar.dimAuditedGroupRegistry,
+                <IconReportDoc className="h-[11px] w-[11px]" />,
+                {
+                  openable: true,
+                  open: !!openChildren.org_registry,
+                  inBranch: parentInBranch('org_registry'),
+                },
+              )}
+              <div className={openChildren.org_registry ? 'block' : 'hidden'}>
                 {navGrand('dim_audited_registry', t.sidebar.dimAuditedLedger, {
                   active: props.nav === 'dim_audited_registry',
                   tier: 'great',
@@ -1124,7 +1132,18 @@ function Sidebar(props: {
                   active: props.nav === 'dim_audited_contribution',
                   tier: 'great',
                 })}
-                {navGroupLabel(t.sidebar.dimAuditedGroupHierView)}
+              </div>
+              {navChildDeep(
+                'org_hier_view',
+                t.sidebar.dimAuditedGroupHierView,
+                <IconNetwork className="h-[11px] w-[11px]" />,
+                {
+                  openable: true,
+                  open: !!openChildren.org_hier_view,
+                  inBranch: parentInBranch('org_hier_view'),
+                },
+              )}
+              <div className={openChildren.org_hier_view ? 'block' : 'hidden'}>
                 {navGrand('dim_org_hier_tree', t.sidebar.dimOrgHierTree, {
                   active:
                     props.nav === 'dim_org_hier_tree' ||
@@ -1133,7 +1152,18 @@ function Sidebar(props: {
                     props.nav === 'dim_org_diff',
                   tier: 'great',
                 })}
-                {navGroupLabel(t.sidebar.dimAuditedGroupInvoiceAlign)}
+              </div>
+              {navChildDeep(
+                'org_invoice_align',
+                t.sidebar.dimAuditedGroupInvoiceAlign,
+                <IconMiniSteps className="h-[11px] w-[11px]" />,
+                {
+                  openable: true,
+                  open: !!openChildren.org_invoice_align,
+                  inBranch: parentInBranch('org_invoice_align'),
+                },
+              )}
+              <div className={openChildren.org_invoice_align ? 'block' : 'hidden'}>
                 {navGrand('dim_audited_invoice_link', t.sidebar.dimInvoiceLink, {
                   active: props.nav === 'dim_audited_invoice_link',
                   tier: 'great',
@@ -1594,6 +1624,20 @@ function ImportUploadPage(props: {
   /** 仅用于“本页格式检测通过后自动触发导入”的时序信号（避免 StrictMode/异步 setState 竞态） */
   const [formatPassToken, setFormatPassToken] = useState(0)
   const formatValidatedSheetScopeRef = useRef<string[] | null>(null)
+  const [openingExcelKey, setOpeningExcelKey] = useState<string | null>(null)
+  const [openExcelError, setOpenExcelError] = useState<string | null>(null)
+
+  const openQueueExcel = async (key: string, absolutePath?: string, file?: File) => {
+    if (openingExcelKey) return
+    setOpeningExcelKey(key)
+    setOpenExcelError(null)
+    try {
+      const r = await openLocalExcelFile({ absolutePath, file })
+      if (!r.ok) setOpenExcelError(r.message)
+    } finally {
+      setOpeningExcelKey(null)
+    }
+  }
 
   useEffect(() => {
     formatValidatedSheetScopeRef.current = formatValidatedSheetScope
@@ -1980,8 +2024,12 @@ function ImportUploadPage(props: {
         setFormatCheckYamlIssues(yamlIssues)
         setFormatPassTargetSig(null)
         const parts: string[] = []
-        if (browserIssues.length > 0) parts.push(`${browserIssues.length} 项结构/标准字段`)
-        if (yamlIssues.length > 0) parts.push(`${yamlIssues.length} 项 YAML 未覆盖表头`)
+        if (browserIssues.length > 0) parts.push(formatStructureIssueCountLabel(browserIssues))
+        if (yamlIssues.length > 0) {
+          parts.push(
+            t.importUpload.formatCheckYamlCount.replace(/\{count\}/g, String(yamlIssues.length)),
+          )
+        }
         setFormatCheckHint(`${t.importUpload.formatFailed}（${parts.join('，')}；队列行下有摘要，完整列表见下方）`)
         return
       }
@@ -2222,10 +2270,10 @@ function ImportUploadPage(props: {
     <div className="flex h-full min-h-0 flex-col overflow-hidden p-[22px]">
       <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-2 pr-0.5 [-webkit-overflow-scrolling:touch]">
       <div className="mb-5 shrink-0">
-        <div className="mb-1 text-il-page-title font-semibold text-text">{t.importUpload.title}</div>
-        <div className="text-il-page-desc text-text-2">
+        <div className="text-il-page-title font-semibold text-text">{t.importUpload.title}</div>
+        <p className="mt-2 w-full text-il-meta leading-relaxed text-text-3">
           {t.importUpload.description}
-        </div>
+        </p>
       </div>
 
       <div className={['mb-4 shrink-0', importing ? 'opacity-60' : ''].join(' ')}>
@@ -2235,7 +2283,7 @@ function ImportUploadPage(props: {
           onStatus={setFolderPickStatus}
         />
         <details className="mt-2">
-          <summary className="cursor-pointer text-il-meta text-text-3">
+          <summary className="cursor-pointer text-il-meta font-semibold text-accent">
             {t.importUpload.pathSourceBrowserFallback}
           </summary>
           <div className="mt-2">
@@ -2546,6 +2594,14 @@ function ImportUploadPage(props: {
                 {folderSourceHint}
               </div>
             ) : null}
+            {isPathDirectQueue(queue) ? (
+              <p className="mb-2 text-il-meta text-text-3">{t.importUpload.sheetCoverageOpenFileHint}</p>
+            ) : null}
+            {openExcelError ? (
+              <div className="mb-2 rounded-md border border-danger/30 bg-[#fff8f8] px-2.5 py-1.5 text-il-meta text-danger">
+                {openExcelError}
+              </div>
+            ) : null}
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-border-light pb-2">
               <label className="flex cursor-pointer select-none items-center gap-2 text-il-meta text-text-2">
                 <input
@@ -2577,6 +2633,7 @@ function ImportUploadPage(props: {
                 const name = queueExcelName(row)
                 const size = queueExcelSize(row)
                 const pathText = (row.absolutePath || row.pathLabel || '').trim()
+                const absPath = (row.absolutePath ?? '').trim()
                 const key = queueRowKey(row)
                 const rowSelected = selectedKeys.has(key)
                 const checking = formatCheckStatus === 'checking' && formatCheckActiveIndex === idx
@@ -2605,108 +2662,109 @@ function ImportUploadPage(props: {
                       checking ? 'bg-[#f0f7ff]' : '',
                     ].join(' ')}
                   >
-                    <div className="flex gap-2">
-                    <div className="flex flex-shrink-0 items-start pt-0.5">
-                      <input
-                        type="checkbox"
-                        className="h-3.5 w-3.5 rounded border-border text-accent focus:ring-accent"
-                        checked={rowSelected}
-                        onChange={() => toggleRow(key)}
-                        aria-label={`${name}`}
-                        disabled={importing || formatCheckStatus === 'checking'}
+                    <div
+                      className={[
+                        'grid items-start gap-x-3',
+                        queueDense
+                          ? 'grid-cols-[auto_minmax(18px,auto)_minmax(9rem,0.9fr)_minmax(0,1.4fr)_3.25rem]'
+                          : 'grid-cols-[auto_23px_minmax(10rem,0.9fr)_minmax(0,1.4fr)_3.25rem]',
+                      ].join(' ')}
+                    >
+                      <div className="flex flex-shrink-0 items-start pt-0.5">
+                        <input
+                          type="checkbox"
+                          className="h-3.5 w-3.5 rounded border-border text-accent focus:ring-accent"
+                          checked={rowSelected}
+                          onChange={() => toggleRow(key)}
+                          aria-label={`${name}`}
+                          disabled={importing || formatCheckStatus === 'checking'}
+                        />
+                      </div>
+                      <div
+                        className={[
+                          'flex flex-shrink-0 items-center justify-center rounded-full bg-accent font-semibold text-white',
+                          queueDense ? 'h-[20px] min-w-[20px] px-1 text-[10px]' : 'h-[23px] w-[23px] text-il-meta',
+                        ].join(' ')}
+                      >
+                        {idx + 1}
+                      </div>
+                      <div className="min-w-0">
+                        <OpenLocalExcelName
+                          fileName={name}
+                          absolutePath={absPath || undefined}
+                          file={row.file}
+                          openingKey={openingExcelKey}
+                          onOpen={(openKey, abs, file) => void openQueueExcel(openKey, abs, file)}
+                          className={queueDense ? 'text-[11px]' : 'text-[12px]'}
+                          truncate
+                        />
+                        <div
+                          className={[
+                            'mt-0.5',
+                            queueDense ? 'text-[10px]' : 'text-il-meta',
+                            checking
+                              ? 'font-medium text-accent'
+                              : formatCheckStatus === 'passed'
+                                ? 'text-[#0d7a3e]'
+                                : formatCheckStatus === 'failed'
+                                  ? 'text-danger'
+                                  : 'text-text-3',
+                          ].join(' ')}
+                        >
+                          {statusText}
+                          {statusDetail ? ` · ${statusDetail}` : ''}
+                          {' · '}
+                          {Math.round(size / 1024)} KB
+                        </div>
+                        {failReasons && failReasons.lines.length > 0 ? (
+                          <div
+                            className={[
+                              'mt-1 space-y-0.5 leading-snug text-danger',
+                              queueDense ? 'text-[10px]' : 'text-il-meta',
+                            ].join(' ')}
+                          >
+                            {failReasons.lines.map((line, i) => (
+                              <div key={`fail-${i}`} className="break-words">
+                                {i === 0 ? `${t.importUpload.queueCheckFailedWhy}${line}` : line}
+                              </div>
+                            ))}
+                            {failReasons.extraCount > 0 ? (
+                              <div className="text-text-3">
+                                {t.importUpload.queueCheckFailedMore.replace(
+                                  /\{n\}/g,
+                                  String(failReasons.extraCount),
+                                )}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : formatCheckStatus === 'failed' ? (
+                          <div
+                            className={[
+                              'mt-1 leading-snug text-text-3',
+                              queueDense ? 'text-[10px]' : 'text-il-meta',
+                            ].join(' ')}
+                          >
+                            {t.importUpload.formatFailed}
+                          </div>
+                        ) : null}
+                      </div>
+                      <QueuePathCell
+                        pathText={pathText}
+                        placeholder={t.importUpload.pathPlaceholder}
+                        missingHint={t.importUpload.pathNotProvidedHint}
+                        dense={queueDense}
                       />
-                    </div>
-                    <div
-                      className={[
-                        'flex flex-shrink-0 items-center justify-center rounded-full bg-accent font-semibold text-white',
-                        queueDense ? 'h-[20px] min-w-[20px] px-1 text-[10px]' : 'h-[23px] w-[23px] text-il-meta',
-                      ].join(' ')}
-                    >
-                      {idx + 1}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div
-                        className={[
-                          'truncate font-medium text-text',
-                          queueDense ? 'text-[11px]' : 'text-[12px]',
-                        ].join(' ')}
-                      >
-                        {name}
-                      </div>
-                      <div
-                        className={[
-                          'mt-0.5',
-                          queueDense ? 'text-[10px]' : 'text-il-meta',
-                          checking
-                            ? 'font-medium text-accent'
-                            : formatCheckStatus === 'passed'
-                              ? 'text-[#0d7a3e]'
-                              : formatCheckStatus === 'failed'
-                                ? 'text-danger'
-                                : 'text-text-3',
-                        ].join(' ')}
-                      >
-                        {statusText}
-                        {statusDetail ? ` · ${statusDetail}` : ''}
-                        {' · '}
-                        {Math.round(size / 1024)} KB
-                      </div>
-                      {failReasons && failReasons.lines.length > 0 ? (
-                        <div
-                          className={[
-                            'mt-1 space-y-0.5 leading-snug text-danger',
-                            queueDense ? 'text-[10px]' : 'text-il-meta',
-                          ].join(' ')}
+                      <div className="flex w-[3.25rem] shrink-0 justify-end">
+                        <button
+                          type="button"
+                          title={t.importUpload.queueRemoveRowTitle}
+                          className="rounded px-1.5 py-0.5 text-il-meta text-text-3 hover:bg-[#fff5f5] hover:text-danger"
+                          onClick={() => removeRowsByKeys(new Set([key]))}
+                          disabled={importing || formatCheckStatus === 'checking'}
                         >
-                          {failReasons.lines.map((line, i) => (
-                            <div key={`fail-${i}`} className="break-words">
-                              {i === 0 ? `${t.importUpload.queueCheckFailedWhy}${line}` : line}
-                            </div>
-                          ))}
-                          {failReasons.extraCount > 0 ? (
-                            <div className="text-text-3">
-                              {t.importUpload.queueCheckFailedMore.replace(
-                                /\{n\}/g,
-                                String(failReasons.extraCount),
-                              )}
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : formatCheckStatus === 'failed' ? (
-                        <div
-                          className={[
-                            'mt-1 leading-snug text-text-3',
-                            queueDense ? 'text-[10px]' : 'text-il-meta',
-                          ].join(' ')}
-                        >
-                          {t.importUpload.formatFailed}
-                        </div>
-                      ) : null}
-                    </div>
-                    <div
-                      className={[
-                        'min-w-0 flex-1 text-right',
-                        queueDense ? 'text-[10px]' : 'text-[11px]',
-                      ].join(' ')}
-                      title={pathText ? undefined : t.importUpload.pathNotProvidedHint}
-                    >
-                      {pathText ? (
-                        <span className="break-all text-text-2">{pathText}</span>
-                      ) : (
-                        <span className="text-text-3">{t.importUpload.pathPlaceholder}</span>
-                      )}
-                    </div>
-                    <div className="flex flex-shrink-0 items-start pt-0">
-                      <button
-                        type="button"
-                        title={t.importUpload.queueRemoveRowTitle}
-                        className="rounded px-1.5 py-0.5 text-il-meta text-text-3 hover:bg-[#fff5f5] hover:text-danger"
-                        onClick={() => removeRowsByKeys(new Set([key]))}
-                        disabled={importing || formatCheckStatus === 'checking'}
-                      >
-                        {t.importUpload.queueRemoveRow}
-                      </button>
-                    </div>
+                          {t.importUpload.queueRemoveRow}
+                        </button>
+                      </div>
                     </div>
                   </li>
                 )
@@ -3018,6 +3076,8 @@ function ImportUploadPage(props: {
         <FormatCheckIssueBlocks
           browserIssues={formatCheckBrowserIssues}
           yamlIssues={formatCheckYamlIssues}
+          knownSheetKeys={sheetKeyOptions}
+          queue={queue}
         />
       ) : null}
 
@@ -3096,25 +3156,17 @@ function ImportUploadPage(props: {
 function queueFolderSourceHint(queue: PickedExcel[]): string | null {
   if (queue.length === 0) return null
   if (isPathDirectQueue(queue)) {
-    const dirs = new Set<string>()
-    for (const row of queue) {
-      const ap = (row.absolutePath ?? '').trim().replace(/\\/g, '/')
-      const parts = ap.split('/').filter(Boolean)
-      if (parts.length >= 2) dirs.add(parts.slice(0, -1).join('/'))
-      else if (parts.length === 1) dirs.add(parts[0]!)
-    }
-    const list = [...dirs]
-    if (list.length === 1) {
+    const summary = summarizePathDirectFolderSources(queue)
+    if (!summary) return null
+    if (summary.leafFolderCount <= 1) {
       return t.importUpload.queueFolderSource
-        .replace('{folder}', list[0]!)
+        .replace('{folder}', summary.commonRoot)
         .replace('{count}', String(queue.length))
     }
-    if (list.length > 1) {
-      const shown = list.slice(0, 3).join('、') + (list.length > 3 ? '…' : '')
-      return t.importUpload.queueFolderSources
-        .replace('{folders}', shown)
-        .replace('{count}', String(queue.length))
-    }
+    return t.importUpload.queueFolderSources
+      .replace('{folder}', summary.commonRoot)
+      .replace('{subdirCount}', String(summary.leafFolderCount))
+      .replace('{count}', String(queue.length))
   }
   const { roots, withRelativePath } = summarizeQueueFolderSources(queue)
   if (roots.length === 1) {
@@ -3123,8 +3175,9 @@ function queueFolderSourceHint(queue: PickedExcel[]): string | null {
       .replace('{count}', String(queue.length))
   }
   if (roots.length > 1) {
-    return t.importUpload.queueFolderSources
-      .replace('{folders}', roots.join('、'))
+    // 浏览器相对路径多为并列虚拟根，无可靠公共父路径时只显示数量
+    return t.importUpload.queueFolderSourcesCountOnly
+      .replace('{subdirCount}', String(roots.length))
       .replace('{count}', String(queue.length))
   }
   if (withRelativePath > 0) return t.importUpload.queueFolderUnknown
@@ -3148,6 +3201,8 @@ function FormatCheckStandalonePage(props: {
   const formatCheckRunRef = useRef({ index: 0, total: 0, name: '', size: 0 })
   const mappingAbortRef = useRef<AbortController | null>(null)
   const busyRef = useRef(false)
+  const [openingExcelKey, setOpeningExcelKey] = useState<string | null>(null)
+  const [openExcelError, setOpenExcelError] = useState<string | null>(null)
 
   useEffect(() => {
     const ac = new AbortController()
@@ -3213,6 +3268,18 @@ function FormatCheckStandalonePage(props: {
     })()
     return () => ac.abort()
   }, [])
+
+  const openQueueExcel = async (key: string, absolutePath?: string, file?: File) => {
+    if (openingExcelKey) return
+    setOpeningExcelKey(key)
+    setOpenExcelError(null)
+    try {
+      const r = await openLocalExcelFile({ absolutePath, file })
+      if (!r.ok) setOpenExcelError(r.message)
+    } finally {
+      setOpeningExcelKey(null)
+    }
+  }
 
   const precheckTargetSheetKeys = useMemo(() => [...sheetKeyOptions], [sheetKeyOptions])
 
@@ -3329,8 +3396,12 @@ function FormatCheckStandalonePage(props: {
         setFormatCheckBrowserIssues(browserIssues)
         setFormatCheckYamlIssues(yamlIssues)
         const parts: string[] = []
-        if (browserIssues.length > 0) parts.push(`${browserIssues.length} 项结构/标准字段`)
-        if (yamlIssues.length > 0) parts.push(`${yamlIssues.length} 项 YAML 未覆盖表头`)
+        if (browserIssues.length > 0) parts.push(formatStructureIssueCountLabel(browserIssues))
+        if (yamlIssues.length > 0) {
+          parts.push(
+            t.importUpload.formatCheckYamlCount.replace(/\{count\}/g, String(yamlIssues.length)),
+          )
+        }
         setFormatCheckHint(`${t.importUpload.formatPrecheckFailed}（${parts.join('，')}；队列行下有摘要，完整列表见下方）`)
         return
       }
@@ -3355,7 +3426,7 @@ function FormatCheckStandalonePage(props: {
         <div className="mb-2 inline-flex items-center gap-2">
           <span className="text-il-page-title font-semibold text-text">{t.importUpload.formatCheckPageTitle}</span>
         </div>
-        <p className="max-w-3xl text-il-page-desc leading-relaxed text-text-2">
+        <p className="w-full text-il-meta leading-relaxed text-text-3">
           {t.importUpload.formatCheckPageBody}
         </p>
       </div>
@@ -3367,7 +3438,7 @@ function FormatCheckStandalonePage(props: {
           onStatus={setFolderPickStatus}
         />
         <details className="mt-2">
-          <summary className="cursor-pointer text-il-meta text-text-3">
+          <summary className="cursor-pointer text-il-meta font-semibold text-accent">
             {t.importUpload.pathSourceBrowserFallback}
           </summary>
           <div className="mt-2">
@@ -3383,6 +3454,8 @@ function FormatCheckStandalonePage(props: {
 
       <Card
         title={queueTitle}
+        collapsible={queue.length > 0}
+        defaultOpen
         className={queue.length === 0 ? 'mb-3 shrink-0' : 'mb-4 shrink-0'}
         bodyClassName={queue.length > 0 ? 'max-h-[min(220px,36vh)] overflow-y-auto pr-0.5' : undefined}
       >
@@ -3396,11 +3469,20 @@ function FormatCheckStandalonePage(props: {
                 {folderSourceHint}
               </div>
             ) : null}
+            {isPathDirectQueue(queue) ? (
+              <p className="mb-2 text-il-meta text-text-3">{t.importUpload.sheetCoverageOpenFileHint}</p>
+            ) : null}
+            {openExcelError ? (
+              <div className="mb-2 rounded-md border border-danger/30 bg-[#fff8f8] px-2.5 py-1.5 text-il-meta text-danger">
+                {openExcelError}
+              </div>
+            ) : null}
           <ul>
             {queue.map((row, idx) => {
               const name = queueExcelName(row)
               const size = queueExcelSize(row)
               const pathText = (row.absolutePath || row.pathLabel || '').trim()
+              const absPath = (row.absolutePath ?? '').trim()
               const key = queueRowKey(row)
               const checking = formatCheckStatus === 'checking' && formatCheckActiveIndex === idx
               const waiting = formatCheckStatus === 'checking' && formatCheckActiveIndex >= 0 && idx > formatCheckActiveIndex
@@ -3427,74 +3509,75 @@ function FormatCheckStandalonePage(props: {
                     checking ? 'bg-[#f0f7ff]' : '',
                   ].join(' ')}
                 >
-                  <div className="flex gap-2">
-                  <div
-                    className="flex flex-shrink-0 items-center justify-center rounded-full bg-accent font-semibold text-white h-[23px] w-[23px] text-il-meta"
-                  >
-                    {idx + 1}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[12px] font-medium text-text">{name}</div>
-                    <div
-                      className={[
-                        'mt-0.5 text-il-meta',
-                        checking
-                          ? 'font-medium text-accent'
-                          : formatCheckStatus === 'passed'
-                            ? 'text-[#0d7a3e]'
-                            : formatCheckStatus === 'failed'
-                              ? 'text-danger'
-                              : 'text-text-3',
-                      ].join(' ')}
-                    >
-                      {statusText}
-                      {statusDetail ? ` · ${statusDetail}` : ''}
-                      {' · '}
-                      {Math.round(size / 1024)} KB
+                  <div className="grid grid-cols-[23px_minmax(10rem,0.9fr)_minmax(0,1.4fr)_3.25rem] items-start gap-x-3">
+                    <div className="flex h-[23px] w-[23px] flex-shrink-0 items-center justify-center rounded-full bg-accent text-il-meta font-semibold text-white">
+                      {idx + 1}
                     </div>
-                    {failReasons && failReasons.lines.length > 0 ? (
-                      <div className="mt-1 space-y-0.5 text-il-meta leading-snug text-danger">
-                        {failReasons.lines.map((line, i) => (
-                          <div key={`fail-${i}`} className="break-words">
-                            {i === 0 ? `${t.importUpload.queueCheckFailedWhy}${line}` : line}
-                          </div>
-                        ))}
-                        {failReasons.extraCount > 0 ? (
-                          <div className="text-text-3">
-                            {t.importUpload.queueCheckFailedMore.replace(
-                              /\{n\}/g,
-                              String(failReasons.extraCount),
-                            )}
-                          </div>
-                        ) : null}
+                    <div className="min-w-0">
+                      <OpenLocalExcelName
+                        fileName={name}
+                        absolutePath={absPath || undefined}
+                        file={row.file}
+                        openingKey={openingExcelKey}
+                        onOpen={(openKey, abs, file) => void openQueueExcel(openKey, abs, file)}
+                        className="text-[12px]"
+                        truncate
+                      />
+                      <div
+                        className={[
+                          'mt-0.5 text-il-meta',
+                          checking
+                            ? 'font-medium text-accent'
+                            : formatCheckStatus === 'passed'
+                              ? 'text-[#0d7a3e]'
+                              : formatCheckStatus === 'failed'
+                                ? 'text-danger'
+                                : 'text-text-3',
+                        ].join(' ')}
+                      >
+                        {statusText}
+                        {statusDetail ? ` · ${statusDetail}` : ''}
+                        {' · '}
+                        {Math.round(size / 1024)} KB
                       </div>
-                    ) : formatCheckStatus === 'failed' ? (
-                      <div className="mt-1 text-il-meta leading-snug text-text-3">
-                        {t.importUpload.formatFailed}
-                      </div>
-                    ) : null}
-                  </div>
-                  <div
-                    className="min-w-0 flex-1 text-right text-[11px]"
-                    title={pathText ? undefined : t.importUpload.pathNotProvidedHint}
-                  >
-                    {pathText ? (
-                      <span className="break-all text-text-2">{pathText}</span>
-                    ) : (
-                      <span className="text-text-3">{t.importUpload.pathPlaceholder}</span>
-                    )}
-                  </div>
-                  <div className="flex flex-shrink-0 items-start pt-0">
-                    <button
-                      type="button"
-                      title={t.importUpload.queueRemoveRowTitle}
-                      className="rounded px-1.5 py-0.5 text-il-meta text-text-3 hover:bg-[#fff5f5] hover:text-danger"
-                      onClick={() => removeRowsByKeys(new Set([key]))}
-                      disabled={formatCheckStatus === 'checking'}
-                    >
-                      {t.importUpload.queueRemoveRow}
-                    </button>
-                  </div>
+                      {failReasons && failReasons.lines.length > 0 ? (
+                        <div className="mt-1 space-y-0.5 text-il-meta leading-snug text-danger">
+                          {failReasons.lines.map((line, i) => (
+                            <div key={`fail-${i}`} className="break-words">
+                              {i === 0 ? `${t.importUpload.queueCheckFailedWhy}${line}` : line}
+                            </div>
+                          ))}
+                          {failReasons.extraCount > 0 ? (
+                            <div className="text-text-3">
+                              {t.importUpload.queueCheckFailedMore.replace(
+                                /\{n\}/g,
+                                String(failReasons.extraCount),
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : formatCheckStatus === 'failed' ? (
+                        <div className="mt-1 text-il-meta leading-snug text-text-3">
+                          {t.importUpload.formatFailed}
+                        </div>
+                      ) : null}
+                    </div>
+                    <QueuePathCell
+                      pathText={pathText}
+                      placeholder={t.importUpload.pathPlaceholder}
+                      missingHint={t.importUpload.pathNotProvidedHint}
+                    />
+                    <div className="flex w-[3.25rem] shrink-0 justify-end">
+                      <button
+                        type="button"
+                        title={t.importUpload.queueRemoveRowTitle}
+                        className="rounded px-1.5 py-0.5 text-il-meta text-text-3 hover:bg-[#fff5f5] hover:text-danger"
+                        onClick={() => removeRowsByKeys(new Set([key]))}
+                        disabled={formatCheckStatus === 'checking'}
+                      >
+                        {t.importUpload.queueRemoveRow}
+                      </button>
+                    </div>
                   </div>
                 </li>
               )
@@ -3541,11 +3624,13 @@ function FormatCheckStandalonePage(props: {
           <FormatCheckIssueBlocks
             browserIssues={formatCheckBrowserIssues}
             yamlIssues={formatCheckYamlIssues}
+            knownSheetKeys={sheetKeyOptions}
+            queue={queue}
           />
         ) : null}
       </Card>
 
-      <div className="mt-auto flex shrink-0 flex-wrap gap-2 border-t border-border-light bg-bg pt-4">
+      <div className="mt-auto flex shrink-0 flex-wrap gap-2 border-t border-border-light bg-bg pt-4 pb-5">
         <button
           type="button"
           className={[
@@ -3918,42 +4003,42 @@ function AppShell(props: {
     if (props.nav === 'dim_level1_enterprise_year')
       return (
         <>
-          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} / {t.sidebar.dimAuditedEnterprise} /{' '}
+          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} /{' '}
           <b className="text-text font-medium">{t.breadcrumb.dimLevel1EnterpriseYear}</b>
         </>
       )
     if (props.nav === 'dim_audited_registry')
       return (
         <>
-          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} / {t.sidebar.dimAuditedEnterprise} /{' '}
+          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} /{' '}
           <b className="text-text font-medium">{t.breadcrumb.dimAuditedLedger}</b>
         </>
       )
     if (props.nav === 'dim_enterprise_year_roster')
       return (
         <>
-          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} / {t.sidebar.dimAuditedEnterprise} /{' '}
+          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} /{' '}
           <b className="text-text font-medium">{t.sidebar.dimEnterpriseYearRoster}</b>
         </>
       )
     if (props.nav === 'dim_audited_contribution')
       return (
         <>
-          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} / {t.sidebar.dimAuditedEnterprise} /{' '}
+          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} /{' '}
           <b className="text-text font-medium">{t.breadcrumb.dimAuditedContribution}</b>
         </>
       )
     if (props.nav === 'dim_audited_invoice_link')
       return (
         <>
-          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} / {t.sidebar.dimAuditedEnterprise} /{' '}
+          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} /{' '}
           <b className="text-text font-medium">{t.sidebar.dimInvoiceLink}</b>
         </>
       )
     if (props.nav === 'dim_invoice_to_audited_enterprise')
       return (
         <>
-          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} / {t.sidebar.dimAuditedEnterprise} /{' '}
+          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} /{' '}
           <b className="text-text font-medium">{t.sidebar.dimInvoiceToAudited}</b>
         </>
       )
@@ -3972,7 +4057,7 @@ function AppShell(props: {
     )
       return (
         <>
-          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} / {t.sidebar.dimAuditedEnterprise} /{' '}
+          {t.sidebar.dimMgmt} / {t.sidebar.dimOrg} /{' '}
           <b className="text-text font-medium">{t.breadcrumb.dimOrgHierTree}</b>
         </>
       )
@@ -4085,9 +4170,13 @@ function AppShell(props: {
               : props.nav === 'import_wizard_upload' ||
                   props.nav === 'import_wizard_preview' ||
                   props.nav === 'import_wizard_ods_overview' ||
-                  props.nav === 'import_wizard_history'
+                  props.nav === 'import_wizard_history' ||
+                  props.nav === 'import_mapping_config'
                 ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
-                : props.nav === 'dim_enterprise_library'
+                : props.nav === 'dim_enterprise_library' ||
+                    props.nav === 'dim_invoice_to_audited_enterprise' ||
+                    props.nav === 'dim_audited_invoice_link' ||
+                    props.nav === 'dim_audit_related_library'
                   ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
                   : 'flex-1 overflow-y-auto'
           }
@@ -4229,7 +4318,7 @@ function AppShell(props: {
           ) : props.nav === 'report_templates' ? (
             <ReportTemplatesPage />
           ) : props.nav === 'import_invoice_export' ? (
-            <InvoiceExportPage />
+            <InvoiceExportPage onNav={props.onNav} />
           ) : props.nav === 'settings_thresholds' ? (
             <SettingsThresholdsPage />
           ) : props.nav === 'settings_license' ? (

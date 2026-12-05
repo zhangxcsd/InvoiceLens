@@ -42,26 +42,47 @@ def test_seed_missing_when_prov_sd_exists() -> None:
 
     boot = api_org_sys_bootstrap_demo(conn)
     assert boot["ok"] is True
-    assert boot["seeded_count"] == len(_DEFAULT_TEMPLATES)
-    assert boot["seeded_count"] == 6
+    # PROV_SD 已存在：只补全模板中其余条目，且不覆盖已有 PROV_SD
+    missing_tpl_ids = {tpl[0] for tpl in _DEFAULT_TEMPLATES if tpl[0] != "PROV_SD"}
+    assert boot["seeded_count"] == len(missing_tpl_ids)
 
     items = boot["items"] or []
-    assert len(items) == 7
+    assert len(items) == len(_DEFAULT_TEMPLATES)
     seeded_ids = {row["sys_id"] for row in items if row["sys_id"] != "PROV_SD"}
-    expected_ids = {tpl[0] for tpl in _DEFAULT_TEMPLATES}
-    assert seeded_ids == expected_ids
+    assert seeded_ids == missing_tpl_ids
 
     prov_sd = next(row for row in items if row["sys_id"] == "PROV_SD")
     assert prov_sd["is_active"] is True
     assert prov_sd["sys_name"] == "山东省属企业"
 
-    for tpl_id in expected_ids:
+    for tpl_id in missing_tpl_ids:
         row = next(r for r in items if r["sys_id"] == tpl_id)
         assert row["is_active"] is False, tpl_id
 
     again = api_org_sys_bootstrap_demo(conn)
     assert again["ok"] is True
     assert again["seeded_count"] == 0
+
+
+def test_bootstrap_adds_district_finance_and_prunes_xx() -> None:
+    conn = duckdb.connect(":memory:")
+    init_all_tables(conn, force=True)
+    conn.execute(
+        """
+        INSERT INTO dim_org_sys (sys_id, sys_name, admin_level, gov_owner, description, sort_no, is_active)
+        VALUES
+          ('DIST_XX', '区县属企业', '区/县', 'XX区（县）国有资产监督管理机构', '占位', 1, FALSE),
+          ('FIN_XX', '金融类国资', '省', 'XX省财政厅', '占位', 2, FALSE)
+        """
+    )
+    boot = api_org_sys_bootstrap_demo(conn)
+    assert boot["ok"] is True
+    ids = {row["sys_id"] for row in boot["items"] or []}
+    assert "DIST_JN_LX" in ids
+    assert "FIN_SD" in ids
+    assert "DIST_XX" not in ids
+    assert "FIN_XX" not in ids
+    assert set(boot.get("pruned_sys_ids") or []) >= {"DIST_XX", "FIN_XX"}
 
 
 def test_list_does_not_auto_seed_when_empty() -> None:
@@ -128,6 +149,7 @@ def test_delete_prov_sd_with_only_virtual_root() -> None:
 
 def main() -> None:
     test_seed_missing_when_prov_sd_exists()
+    test_bootstrap_adds_district_finance_and_prunes_xx()
     test_list_does_not_auto_seed_when_empty()
     test_delete_unreferenced_prov_sd()
     test_delete_prov_sd_with_only_virtual_root()

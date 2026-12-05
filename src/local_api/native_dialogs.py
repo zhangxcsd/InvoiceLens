@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""本机系统对话框：选择文件夹、在资源管理器中打开路径。"""
+"""本机系统对话框：选择文件夹、在资源管理器中打开路径、用默认程序打开文件。"""
 from __future__ import annotations
 
 import os
@@ -8,6 +8,43 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Any
+
+_DEFAULT_OPEN_FILE_SUFFIXES = (".xlsx", ".xls", ".xlsm", ".xlsb")
+
+# Windows：进程级 DPI 感知只应设置一次；已设置或过晚失败可忽略。
+_DPI_AWARENESS_TRIED = False
+
+
+def _ensure_windows_dpi_awareness() -> None:
+    """
+    声明本进程按显示器 DPI 绘制，避免 tkinter 系统对话框在 125%/150% 缩放下被位图放大发糊。
+    须在创建任何窗口（含 Tk root）之前调用；非 Windows 或 API 不可用时静默跳过。
+    """
+    global _DPI_AWARENESS_TRIED
+    if _DPI_AWARENESS_TRIED:
+        return
+    _DPI_AWARENESS_TRIED = True
+    if platform.system() != "Windows":
+        return
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = HANDLE(-4)
+        if hasattr(user32, "SetProcessDpiAwarenessContext"):
+            ok = bool(user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)))
+            if ok:
+                return
+        try:
+            # PROCESS_PER_MONITOR_DPI_AWARE = 2
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            return
+        except Exception:
+            pass
+        if hasattr(user32, "SetProcessDPIAware"):
+            user32.SetProcessDPIAware()
+    except Exception:
+        pass
 
 
 def _force_window_foreground(hwnd: int) -> None:
@@ -181,6 +218,87 @@ def reveal_in_file_manager(path: str) -> dict[str, Any]:
         }
 
 
+def open_path_with_default_app(
+    path: str,
+    *,
+    allowed_suffixes: tuple[str, ...] | None = _DEFAULT_OPEN_FILE_SUFFIXES,
+) -> dict[str, Any]:
+    """
+    用本机默认程序打开已存在的普通文件（如 Excel）。
+    成功：{ok: true, path: "..."}；失败：{ok: false, error: {...}}。
+
+    默认仅允许常见 Excel 后缀，避免本地 API 被用来启动任意可执行文件。
+    """
+    raw = str(path or "").strip()
+    if not raw:
+        return {
+            "ok": False,
+            "error": {
+                "message": "路径为空",
+                "exception_type": "ValueError",
+                "detail": "",
+            },
+        }
+    try:
+        target = Path(raw).expanduser().resolve(strict=True)
+    except FileNotFoundError:
+        return {
+            "ok": False,
+            "error": {
+                "message": "文件不存在",
+                "exception_type": "FileNotFoundError",
+                "detail": raw,
+            },
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": {
+                "message": "无法解析路径",
+                "exception_type": type(exc).__name__,
+                "detail": str(exc),
+            },
+        }
+    if not target.is_file():
+        return {
+            "ok": False,
+            "error": {
+                "message": "目标不是普通文件",
+                "exception_type": "IsADirectoryError" if target.is_dir() else "ValueError",
+                "detail": str(target),
+            },
+        }
+    if allowed_suffixes is not None:
+        lower_name = target.name.lower()
+        if not any(lower_name.endswith(suf) for suf in allowed_suffixes):
+            return {
+                "ok": False,
+                "error": {
+                    "message": "仅支持打开 Excel 类文件（.xlsx / .xls / .xlsm / .xlsb）",
+                    "exception_type": "ValueError",
+                    "detail": target.suffix or "无扩展名",
+                },
+            }
+    try:
+        system = platform.system()
+        if system == "Windows":
+            os.startfile(str(target))  # type: ignore[attr-defined]
+        elif system == "Darwin":
+            subprocess.run(["open", str(target)], check=False)
+        else:
+            subprocess.run(["xdg-open", str(target)], check=False)
+        return {"ok": True, "path": str(target)}
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": {
+                "message": "用默认程序打开文件失败",
+                "exception_type": type(exc).__name__,
+                "detail": str(exc),
+            },
+        }
+
+
 def pick_folder_dialog(*, title: str = "选择发票 Excel 所在文件夹") -> dict[str, Any]:
     """
     弹出系统文件夹选择框。成功返回 {ok: true, path: "..."}；
@@ -201,6 +319,8 @@ def pick_folder_dialog(*, title: str = "选择发票 Excel 所在文件夹") -> 
 
     root = None
     try:
+        # 先声明 DPI，再创建 Tk；否则高缩放下系统选文件夹窗会发糊
+        _ensure_windows_dpi_awareness()
         root = tk.Tk()
         root.withdraw()
         try:

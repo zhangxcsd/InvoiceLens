@@ -3,6 +3,7 @@ import { zhCN as t } from '../src/copy/zh-CN'
 
 const profileUi = t.entityProfileUi
 const drillUi = t.invoiceDetailDrillUi
+const kpiUi = t.kpiHeaderDrillUi
 const pagUi = t.dimDataTableUi
 const dashUi = t.dwsDashboardUi
 
@@ -140,6 +141,82 @@ test.describe('Invoice detail drill panel', () => {
 
     await page.getByRole('button', { name: drillUi.closeBtn }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
+  })
+
+  test('opens red and quality header lists from KPI cards', async ({ page }) => {
+    await page.route('**/api/dws/overview/summary**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          total_net_jshj: 100,
+          invoice_cnt: 4,
+          output_net_jshj: 40,
+          input_net_jshj: 60,
+          supplier_cnt: 1,
+          quality_issue_cnt: 3,
+          avg_quality_score: 100,
+          red_cnt: 2,
+          cancel_cnt: 0,
+        }),
+      })
+    })
+    await page.route('**/api/dws/kpi-header/list**', async (route) => {
+      const url = new URL(route.request().url())
+      const slice = url.searchParams.get('slice')
+      const orphan = slice === 'orphan_red'
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          total: orphan ? 1 : 2,
+          role_hit_cnt: orphan ? 1 : 2,
+          distinct_invoice_cnt: 1,
+          unbalanced_role_hit_cnt: 2,
+          orphan_role_hit_cnt: 1,
+          rows: [
+            {
+              role_type: orphan ? '进项' : '销项',
+              header_uuid: orphan ? 'H-ORPHAN' : 'H-RED',
+              sdfphm: orphan ? 'ORPHAN-1' : 'RED-1',
+              fpdm: '',
+              fphm: '',
+              kprq: '2025-03-02',
+              fpzt: '正常',
+              xfmc: '销方A',
+              xfsbh: TEST_SELLER,
+              gfmc: '购方B',
+              gfsbh: TEST_ENTITY,
+              net_jshj: orphan ? -5 : -50,
+              jshj: orphan ? -5 : -50,
+              is_balanced: orphan ? '平账' : '不平账',
+              is_orphan_red: orphan,
+            },
+          ],
+        }),
+      })
+    })
+    await loginAsAdmin(page, `/?nav=overview_summary&stat_year=${TEST_STAT_YEAR}`)
+    await expect(page.getByText(dashUi.overviewSummaryTitle)).toBeVisible({ timeout: 15_000 })
+
+    const redCard = page.getByRole('button', { name: new RegExp(dashUi.kpiRedCnt) })
+    await expect(redCard).toBeEnabled({ timeout: 30_000 })
+    await redCard.click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('heading', { level: 2, name: kpiUi.redTitle })).toBeVisible()
+    await expect(dialog.getByText('RED-1')).toBeVisible({ timeout: 15_000 })
+    await expect(dialog.getByText(kpiUi.doubleCountHint)).toBeVisible()
+    await dialog.getByRole('button', { name: kpiUi.closeBtn }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+
+    const qualityCard = page.getByRole('button', { name: new RegExp(dashUi.kpiQualityIssues) })
+    await qualityCard.click()
+    await expect(dialog.getByRole('heading', { level: 2, name: kpiUi.qualityTitle })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: /不平账/ })).toBeVisible()
+    await dialog.getByRole('button', { name: /孤立红票/ }).click()
+    await expect(dialog.getByText('ORPHAN-1')).toBeVisible({ timeout: 15_000 })
   })
 
   test('opens from supplier_top row drill button', async ({ page }) => {

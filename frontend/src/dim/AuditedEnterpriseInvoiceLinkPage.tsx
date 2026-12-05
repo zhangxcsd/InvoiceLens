@@ -5,10 +5,17 @@ import { fetchAuditedEnterpriseInvoiceLink, type AuditedEnterpriseInvoiceLinkRow
 import { zhCN as t } from '../copy/zh-CN'
 import { DWD_DIM_EXTRA_FOCUS_TASKS, navToDwdDimWithTask } from '../dwd/dwdDimNav'
 import type { NavKey } from '../types'
+import {
+  DIM_TABLE_BASE,
+  DIM_TABLE_PAGE_SIZE_OPTIONS,
+  DIM_TABLE_TH_STICKY,
+} from './dimDataTableShared'
+import { DimTablePagination } from './DimTablePagination'
 import { navToSubjectLibrary } from './subjectLibraryNav'
 
 export function AuditedEnterpriseInvoiceLinkPage(props: { onNav?: (k: NavKey) => void }) {
   const ui = t.auditedEnterpriseInvoiceLinkUi
+  const tableUi = t.dimDataTableUi
   const [snapshotYear, setSnapshotYear] = useState('2026')
   const [snapshotYears, setSnapshotYears] = useState<string[]>(['2026'])
   const [rows, setRows] = useState<AuditedEnterpriseInvoiceLinkRow[]>([])
@@ -17,6 +24,8 @@ export function AuditedEnterpriseInvoiceLinkPage(props: { onNav?: (k: NavKey) =>
   const [reasonFilter, setReasonFilter] = useState('全部')
   const [statusFilter, setStatusFilter] = useState('全部')
   const [capitalFilter, setCapitalFilter] = useState('全部')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState<number>(DIM_TABLE_PAGE_SIZE_OPTIONS[1])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -61,6 +70,18 @@ export function AuditedEnterpriseInvoiceLinkPage(props: { onNav?: (k: NavKey) =>
     [capitalFilter, reasonFilter, rows, statusFilter],
   )
 
+  useEffect(() => {
+    setPage(1)
+  }, [reasonFilter, statusFilter, capitalFilter, rows])
+
+  const filteredTotal = filteredRows.length
+  const totalPages = Math.max(1, Math.ceil(Math.max(filteredTotal, 1) / pageSize))
+  const effectivePage = Math.min(page, totalPages)
+  const pagedRows = useMemo(() => {
+    const start = (effectivePage - 1) * pageSize
+    return filteredRows.slice(start, start + pageSize)
+  }, [effectivePage, filteredRows, pageSize])
+
   const getStatusClass = (status: string) => {
     if (status === '已匹配') return 'border-[#c5ebd8] bg-[#ecfbf2] text-[#157347]'
     if (status === '名称兜底匹配') return 'border-[#c8dff7] bg-[#f0f7ff] text-accent'
@@ -68,39 +89,48 @@ export function AuditedEnterpriseInvoiceLinkPage(props: { onNav?: (k: NavKey) =>
   }
 
   const hasBaseData = rows.length > 0
-  const emptyMessage = loading ? '…' : loadError || (hasBaseData ? ui.emptyByFilter : ui.emptyByData)
+  const emptyMessage = loading
+    ? tableUi.tableLoading
+    : loadError || (hasBaseData ? ui.emptyByFilter : ui.emptyByData)
 
   const canNavigate = (status: string) => status === '已匹配' || status === '名称兜底匹配'
+  const colSpan = props.onNav ? 9 : 8
 
   return (
-    <div className="w-full px-5 py-6">
-      <PrototypePageHeader
-        title={ui.pageTitle}
-        description={ui.pageDesc}
-        note={ui.pageNote}
-        noteTone="compact"
-        badgeText={ui.prototypeBadge || undefined}
-      />
-      {loadError ? <p className="-mt-3 mb-5 text-il-meta text-red-600">{loadError}</p> : null}
+    <div className="flex h-full min-h-0 w-full flex-col px-5 py-6">
+      <div className="shrink-0">
+        <PrototypePageHeader
+          title={ui.pageTitle}
+          description={ui.pageDesc}
+          note={ui.pageNote}
+          noteTone="compact"
+          badgeText={ui.prototypeBadge || undefined}
+        />
+        {loadError ? <p className="-mt-3 mb-5 text-il-meta text-red-600">{loadError}</p> : null}
 
-      <div className="mb-5 grid grid-cols-1 gap-3 lg:grid-cols-4">
-        {[
-          { label: ui.kpiMatched, value: filteredRows.filter((r) => r.matchStatus === '已匹配').length },
-          { label: ui.kpiFallback, value: filteredRows.filter((r) => r.matchStatus === '名称兜底匹配').length },
-          { label: ui.kpiPending, value: filteredRows.filter((r) => r.matchStatus === '待匹配').length },
-          { label: ui.kpiUnmaintained, value: filteredRows.filter((r) => r.stateCapitalStatus === '未维护').length },
-        ].map((item) => (
-          <div key={item.label} className="rounded-[10px] border border-border-light bg-white px-3 py-3 shadow-sm">
-            <div className="text-il-label text-text-3">{item.label}</div>
-            <div className="mt-1 text-[20px] font-bold tabular-nums text-text">{item.value}</div>
-          </div>
-        ))}
+        <div className="mb-5 grid grid-cols-1 gap-3 lg:grid-cols-4">
+          {[
+            { label: ui.kpiMatched, value: rows.filter((r) => r.matchStatus === '已匹配').length },
+            { label: ui.kpiFallback, value: rows.filter((r) => r.matchStatus === '名称兜底匹配').length },
+            { label: ui.kpiPending, value: rows.filter((r) => r.matchStatus === '待匹配').length },
+            { label: ui.kpiUnmaintained, value: rows.filter((r) => r.stateCapitalStatus === '未维护').length },
+          ].map((item) => (
+            <div key={item.label} className="rounded-[10px] border border-border-light bg-white px-3 py-3 shadow-sm">
+              <div className="text-il-label text-text-3">{item.label}</div>
+              <div className="mt-1 text-[20px] font-bold tabular-nums text-text">{item.value}</div>
+            </div>
+          ))}
+        </div>
       </div>
 
-      <Card title={ui.tableTitle}>
-        <div className="mb-3 grid gap-3 md:grid-cols-5">
+      <Card
+        title={ui.tableTitle}
+        className="!mb-0 flex min-h-0 flex-1 flex-col overflow-hidden"
+        bodyClassName="flex min-h-0 flex-1 flex-col pt-0"
+      >
+        <div className="mb-3 shrink-0 grid gap-3 md:grid-cols-4">
           <label className="text-il-label text-text-2">
-            快照年度
+            {ui.snapshotYearLabel}
             <select
               className="mt-1 w-full rounded-sm border border-border bg-white px-2.5 py-1.5 text-il-page-desc text-text outline-none focus:border-accent"
               value={snapshotYear}
@@ -154,26 +184,27 @@ export function AuditedEnterpriseInvoiceLinkPage(props: { onNav?: (k: NavKey) =>
               <option value="未维护">未维护</option>
             </select>
           </label>
-          <div className="flex items-end text-il-meta text-text-3">{ui.tableHint.replace('{count}', String(filteredRows.length))}</div>
         </div>
-        <div className="overflow-x-auto rounded-sm border border-border-light">
-          <table className="w-full min-w-[1320px] border-collapse text-il-page-desc">
+        {ui.tableHint ? <p className="mb-3 shrink-0 text-il-meta text-text-3">{ui.tableHint}</p> : null}
+
+        <div className="min-h-0 flex-1 overflow-auto rounded-sm border border-border-light">
+          <table className={`${DIM_TABLE_BASE} min-w-[1320px]`}>
             <thead>
-              <tr className="border-b border-border-light bg-[#fafbfd] text-left text-il-label text-text-3">
-                <th className="px-3 py-2 font-medium">{ui.colName}</th>
-                <th className="px-3 py-2 font-medium">{ui.colCode}</th>
-                <th className="px-3 py-2 font-medium">{ui.colEntityId}</th>
-                <th className="px-3 py-2 font-medium">{ui.colStateCapitalStatus}</th>
-                <th className="px-3 py-2 font-medium">{ui.colMatchKey}</th>
-                <th className="px-3 py-2 font-medium">{ui.colLinkedTaxpayerId}</th>
-                <th className="px-3 py-2 font-medium">{ui.colPendingReason}</th>
-                <th className="px-3 py-2 font-medium">{ui.colMatchStatus}</th>
-                {props.onNav ? <th className="px-3 py-2 font-medium">{ui.colActions}</th> : null}
+              <tr className="text-left text-il-label text-text-3">
+                <th className={DIM_TABLE_TH_STICKY}>{ui.colName}</th>
+                <th className={DIM_TABLE_TH_STICKY}>{ui.colCode}</th>
+                <th className={DIM_TABLE_TH_STICKY}>{ui.colEntityId}</th>
+                <th className={DIM_TABLE_TH_STICKY}>{ui.colStateCapitalStatus}</th>
+                <th className={DIM_TABLE_TH_STICKY}>{ui.colMatchKey}</th>
+                <th className={DIM_TABLE_TH_STICKY}>{ui.colLinkedTaxpayerId}</th>
+                <th className={DIM_TABLE_TH_STICKY}>{ui.colPendingReason}</th>
+                <th className={DIM_TABLE_TH_STICKY}>{ui.colMatchStatus}</th>
+                {props.onNav ? <th className={DIM_TABLE_TH_STICKY}>{ui.colActions}</th> : null}
               </tr>
             </thead>
             <tbody className="text-text-2">
-              {filteredRows.length > 0 ? (
-                filteredRows.map((row) => {
+              {pagedRows.length > 0 ? (
+                pagedRows.map((row) => {
                   const subjectKw = row.linkedTaxpayerId !== '-' ? row.linkedTaxpayerId : row.code || row.name
                   const navReady = props.onNav && canNavigate(row.matchStatus)
                   return (
@@ -186,7 +217,12 @@ export function AuditedEnterpriseInvoiceLinkPage(props: { onNav?: (k: NavKey) =>
                       <td className="px-3 py-2.5 font-mono text-[12px] text-text">{row.linkedTaxpayerId}</td>
                       <td className="px-3 py-2.5">{row.pendingReason?.trim() ? row.pendingReason : '—'}</td>
                       <td className="px-3 py-2.5">
-                        <span className={['inline-flex rounded-full border px-2 py-0.5 text-il-meta font-medium', getStatusClass(row.matchStatus)].join(' ')}>
+                        <span
+                          className={[
+                            'inline-flex rounded-full border px-2 py-0.5 text-il-meta font-medium',
+                            getStatusClass(row.matchStatus),
+                          ].join(' ')}
+                        >
                           {row.matchStatus}
                         </span>
                       </td>
@@ -212,7 +248,9 @@ export function AuditedEnterpriseInvoiceLinkPage(props: { onNav?: (k: NavKey) =>
                             <button
                               type="button"
                               className="text-il-label text-accent hover:underline"
-                              onClick={() => navToDwdDimWithTask(props.onNav!, DWD_DIM_EXTRA_FOCUS_TASKS.enterpriseMappingCheck)}
+                              onClick={() =>
+                                navToDwdDimWithTask(props.onNav!, DWD_DIM_EXTRA_FOCUS_TASKS.enterpriseMappingCheck)
+                              }
                             >
                               {ui.actionDwdMapping}
                             </button>
@@ -224,7 +262,7 @@ export function AuditedEnterpriseInvoiceLinkPage(props: { onNav?: (k: NavKey) =>
                 })
               ) : (
                 <tr>
-                  <td className="px-3 py-6 text-center text-text-3" colSpan={props.onNav ? 9 : 8}>
+                  <td className="px-3 py-6 text-center text-text-3" colSpan={colSpan}>
                     {emptyMessage}
                   </td>
                 </tr>
@@ -232,6 +270,31 @@ export function AuditedEnterpriseInvoiceLinkPage(props: { onNav?: (k: NavKey) =>
             </tbody>
           </table>
         </div>
+
+        {filteredTotal > 0 ? (
+          <DimTablePagination
+            total={filteredTotal}
+            page={effectivePage}
+            pageSize={pageSize}
+            loading={loading}
+            ui={{
+              tablePagedTotalHint: ui.filterTotalHint,
+              tablePageSizeLabel: tableUi.tablePageSizeLabel,
+              tablePagePrev: tableUi.tablePagePrev,
+              tablePageNext: tableUi.tablePageNext,
+              tablePageOf: tableUi.tablePageOf,
+            }}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size)
+              setPage(1)
+            }}
+          />
+        ) : (
+          <div className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border-light pt-2">
+            <div className="text-il-meta text-text-3">{ui.filterTotalHint.replace('{total}', '0')}</div>
+          </div>
+        )}
       </Card>
     </div>
   )

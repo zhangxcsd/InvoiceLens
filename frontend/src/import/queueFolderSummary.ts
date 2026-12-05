@@ -80,3 +80,66 @@ export function summarizeQueueFolderSources(queue: PickedExcel[]): {
     withRelativePath,
   }
 }
+
+/** 规范化路径分隔符，去掉末尾斜杠（保留 Windows 盘符如 D:） */
+export function normalizePathSlashes(path: string): string {
+  let p = String(path || '')
+    .trim()
+    .replace(/\\/g, '/')
+  while (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1)
+  return p
+}
+
+/** 取文件所在目录（去掉文件名） */
+export function parentDirFromAbsolutePath(absolutePath: string): string | null {
+  const p = normalizePathSlashes(absolutePath)
+  if (!p) return null
+  const parts = p.split('/').filter(Boolean)
+  if (parts.length >= 2) return parts.slice(0, -1).join('/')
+  if (parts.length === 1) return parts[0]!
+  return null
+}
+
+/**
+ * 多条路径的最长公共前缀（按路径段对齐）。
+ * 例：D:/a/b/c 与 D:/a/b/d → D:/a/b
+ */
+export function commonPathPrefix(paths: string[]): string | null {
+  const normalized = paths.map(normalizePathSlashes).filter(Boolean)
+  if (normalized.length === 0) return null
+  const partsList = normalized.map((p) => p.split('/').filter(Boolean))
+  let prefix = partsList[0]!
+  for (let i = 1; i < partsList.length; i++) {
+    const parts = partsList[i]!
+    let j = 0
+    while (j < prefix.length && j < parts.length && prefix[j] === parts[j]) j += 1
+    prefix = prefix.slice(0, j)
+    if (prefix.length === 0) return null
+  }
+  const joined = prefix.join('/')
+  if (normalized[0]!.startsWith('/')) return `/${joined}`
+  return joined
+}
+
+export type PathDirectFolderSummary = {
+  /** 公共父路径（或唯一父目录） */
+  commonRoot: string
+  /** 去重后的直接父目录数 */
+  leafFolderCount: number
+}
+
+/** 本机绝对路径队列：汇总来源为公共父路径 + 子目录数，避免罗列每个明细文件夹 */
+export function summarizePathDirectFolderSources(queue: PickedExcel[]): PathDirectFolderSummary | null {
+  const leafDirs = new Set<string>()
+  for (const row of queue) {
+    const dir = parentDirFromAbsolutePath(row.absolutePath ?? '')
+    if (dir) leafDirs.add(dir)
+  }
+  if (leafDirs.size === 0) return null
+  const list = [...leafDirs]
+  const commonRoot = commonPathPrefix(list) || list[0]!
+  return {
+    commonRoot,
+    leafFolderCount: list.length,
+  }
+}

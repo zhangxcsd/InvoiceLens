@@ -24,13 +24,22 @@ def main() -> int:
         action="store_true",
         help="删除后不重算企业年度关系 / DWS",
     )
+    parser.add_argument(
+        "--reset-import-reports",
+        action="store_true",
+        help="将 data/import_reports 整目录恢复为空初始态（默认仅删 demo_analysis_ 批次报告）",
+    )
     args = parser.parse_args()
 
     from db.duckdb_conn import get_conn
     from src.bootstrap.demo_analysis_seed import purge_demo_analysis_data
 
     conn = get_conn()
-    result = purge_demo_analysis_data(conn, refresh_aggregates=not args.no_refresh)
+    result = purge_demo_analysis_data(
+        conn,
+        refresh_aggregates=not args.no_refresh,
+        reset_import_reports_all=bool(args.reset_import_reports),
+    )
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
     return 0 if result.get("ok") else 1
 

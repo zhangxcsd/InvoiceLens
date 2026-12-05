@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Card } from '../components/Card'
+import { PrototypePageHeader } from '../components/PrototypePageHeader'
 import { zhCN as t } from '../copy/zh-CN'
 import {
   fetchImportReport,
@@ -254,55 +255,61 @@ export function ImportLedgerPage(props: { onNav: (k: NavKey) => void }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-[22px]">
-      <div className="mb-4 flex min-h-0 shrink-0 flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="mb-1 flex flex-wrap items-center gap-2">
-            <span className="text-il-page-title font-semibold text-text">{t.importLedgerUi.pageTitle}</span>
-          </div>
-          <p className="w-full text-il-page-desc leading-relaxed text-text-2">{t.importLedgerUi.pageBody}</p>
-          {reportsDir ? (
-            <p className="mt-2 break-all font-mono text-[11px] leading-relaxed text-text-2">
-              <span className="text-il-meta text-text-3">{t.importLedgerUi.kpiSource}：</span>
-              {reportsDir}
-            </p>
-          ) : null}
-          {error ? (
-            <p className="mt-2 w-full rounded-[7px] border border-danger/30 bg-[#fff5f5] px-3 py-2 text-il-meta text-danger">
-              {t.importLedgerUi.listLoadErrorTitle}：{error}
-            </p>
-          ) : null}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void reload()}
-            className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent disabled:opacity-50"
+      <div className="shrink-0">
+        <PrototypePageHeader
+          title={t.importLedgerUi.pageTitle}
+          description={t.importLedgerUi.pageBody}
+          showExpandableNote={false}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void reload()}
+                className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent disabled:opacity-50"
+              >
+                {busy ? t.importLedgerUi.refreshing : t.importLedgerUi.refresh}
+              </button>
+              <button
+                type="button"
+                onClick={() => props.onNav('import_wizard_preview')}
+                className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
+              >
+                {t.importLedgerUi.ctaOdsPreview}
+              </button>
+              <button
+                type="button"
+                onClick={() => props.onNav('import_history')}
+                className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
+              >
+                {t.importLedgerUi.ctaBatchOps}
+              </button>
+              <button
+                type="button"
+                onClick={() => props.onNav('import_wizard_upload')}
+                className="rounded-[7px] bg-accent px-4 py-1.5 text-il-btn font-medium text-white hover:bg-accent-mid"
+              >
+                {t.importLedgerUi.ctaUpload}
+              </button>
+            </div>
+          }
+        />
+        {reportsDir ? (
+          <p className="-mt-3 mb-4 break-all font-mono text-il-meta leading-relaxed text-text-3">
+            <span>{t.importLedgerUi.kpiSource}：</span>
+            {reportsDir}
+          </p>
+        ) : null}
+        {error ? (
+          <p
+            className={[
+              'w-full rounded-[7px] border border-danger/30 bg-[#fff5f5] px-3 py-2 text-il-meta text-danger',
+              reportsDir ? 'mb-4' : '-mt-3 mb-4',
+            ].join(' ')}
           >
-            {busy ? t.importLedgerUi.refreshing : t.importLedgerUi.refresh}
-          </button>
-          <button
-            type="button"
-            onClick={() => props.onNav('import_wizard_preview')}
-            className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
-          >
-            {t.importLedgerUi.ctaOdsPreview}
-          </button>
-          <button
-            type="button"
-            onClick={() => props.onNav('import_history')}
-            className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
-          >
-            {t.importLedgerUi.ctaBatchOps}
-          </button>
-          <button
-            type="button"
-            onClick={() => props.onNav('import_wizard_upload')}
-            className="rounded-[7px] bg-accent px-4 py-1.5 text-il-btn font-medium text-white hover:bg-accent-mid"
-          >
-            {t.importLedgerUi.ctaUpload}
-          </button>
-        </div>
+            {t.importLedgerUi.listLoadErrorTitle}：{error}
+          </p>
+        ) : null}
       </div>
 
       {filtered.length === 0 ? (

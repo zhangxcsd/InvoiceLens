@@ -6,6 +6,8 @@ import logging
 from datetime import date
 from typing import Any
 
+from src.etl.invoice_kpi_sql import IS_CANCEL, IS_ORPHAN_RED, IS_RED, IS_UNBALANCED, NET_AMT, NORM_TAX
+
 logger = logging.getLogger(__name__)
 
 
@@ -248,13 +250,10 @@ def _summary_quality_from_dwd(
         ent AS (
             SELECT
                 h.entity_id,
-                sum(
-                    CASE
-                        WHEN coalesce(h.is_balanced, '未校验') NOT IN ('平账', '差异可接受', '强制通过')
-                        THEN 1 ELSE 0
-                    END
-                )::INT AS header_unbalanced,
-                sum(CASE WHEN h.is_orphan_red THEN 1 ELSE 0 END)::INT AS unmatched_red_cnt,
+                -- 审计含义：不平账张数，与 dws_quality.header_unbalanced、概览下钻同一判定
+                sum(CASE WHEN {IS_UNBALANCED} THEN 1 ELSE 0 END)::INT AS header_unbalanced,
+                -- 审计含义：孤立红票张数，与 dws_quality.unmatched_red_cnt、概览下钻同一判定
+                sum(CASE WHEN {IS_ORPHAN_RED} THEN 1 ELSE 0 END)::INT AS unmatched_red_cnt,
                 sum(CASE WHEN coalesce(d.cnt, 0) = 0 THEN 1 ELSE 0 END)::INT AS header_missing_detail
             FROM hdr h
             LEFT JOIN dtl d ON d.header_uuid = h.header_uuid
@@ -342,8 +341,8 @@ def _dwd_header_time_filter(
     return "", [], meta
 
 
-_NORM_TAX_H = "upper(regexp_replace(trim(COALESCE({col}, '')), '[\\s-]+', '', 'g'))"
-_NET_AMT_H = "COALESCE(h.net_jshj, h.jshj, 0)"
+_NORM_TAX_H = NORM_TAX
+_NET_AMT_H = NET_AMT
 
 
 def api_dws_meta(conn: Any) -> dict[str, Any]:
@@ -1103,12 +1102,8 @@ def api_dws_overview_tax(
             stat_month=stat_month, date_from=date_from, date_to=date_to, stat_year=y
         )
 
-        _net_amt = "COALESCE(h.net_jshj, h.jshj, 0)"
-        _is_red = f"({_net_amt} < 0 OR COALESCE(h.is_orphan_red, FALSE))"
-        _is_cancel = (
-            "(coalesce(nullif(trim(cast(h.fpzt AS VARCHAR)), ''), '正常') <> '正常' "
-            "OR COALESCE(h.net_calc_status, '') = '已作废')"
-        )
+        _is_red = IS_RED
+        _is_cancel = IS_CANCEL
         biz_filter = f"NOT ({_is_red}) AND NOT ({_is_cancel})"
 
         rows = conn.execute(
@@ -1209,12 +1204,8 @@ def api_dws_overview_tax_monthly(
             stat_month=stat_month, date_from=date_from, date_to=date_to, stat_year=y
         )
 
-        _net_amt = "COALESCE(h.net_jshj, h.jshj, 0)"
-        _is_red = f"({_net_amt} < 0 OR COALESCE(h.is_orphan_red, FALSE))"
-        _is_cancel = (
-            "(coalesce(nullif(trim(cast(h.fpzt AS VARCHAR)), ''), '正常') <> '正常' "
-            "OR COALESCE(h.net_calc_status, '') = '已作废')"
-        )
+        _is_red = IS_RED
+        _is_cancel = IS_CANCEL
         biz_filter = f"NOT ({_is_red}) AND NOT ({_is_cancel})"
 
         rows = conn.execute(
@@ -1314,12 +1305,8 @@ def _tax_bucket_rows(
         entity_clause = f" AND {norm_gfs} = ?"
         role_clause = f" AND length({norm_gfs}) > 0"
 
-    _net_amt = "COALESCE(h.net_jshj, h.jshj, 0)"
-    _is_red = f"({_net_amt} < 0 OR COALESCE(h.is_orphan_red, FALSE))"
-    _is_cancel = (
-        "(coalesce(nullif(trim(cast(h.fpzt AS VARCHAR)), ''), '正常') <> '正常' "
-        "OR COALESCE(h.net_calc_status, '') = '已作废')"
-    )
+    _is_red = IS_RED
+    _is_cancel = IS_CANCEL
     biz_filter = f"NOT ({_is_red}) AND NOT ({_is_cancel})"
 
     rows = conn.execute(

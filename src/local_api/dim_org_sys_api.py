@@ -14,32 +14,60 @@ _ADMIN_LEVELS = ("省", "市", "区/县", "中央", "其他")
 _EXPORT_FILENAME = "监管体系清单.xlsx"
 
 # (sys_id, sys_name, admin_level, gov_owner, description, sort_no, is_active)
+# 与默认实例 scope_sys_id=PROV_SD 对齐的可直接改用示例；其他省份/口径请手动新增。
 _DEFAULT_TEMPLATES: tuple[tuple[Any, ...], ...] = (
     (
-        "PROV_XX",
-        "省属企业",
+        "PROV_SD",
+        "山东省属企业",
         "省",
-        "XX省国有资产监督管理委员会",
-        "如：山东省属国有企业，由省国资委统一监管",
+        "山东省国有资产监督管理委员会",
+        "山东省省属国有企业，由省国资委统一监管（与本实例默认监管体系一致，启用后即可用于组织导入）",
         10,
         False,
     ),
     (
-        "CITY_XX",
-        "市属企业",
+        "CITY_JN",
+        "济南市属企业",
         "市",
-        "XX市国有资产监督管理委员会",
-        "如：济南市属国有企业，由市国资委监管",
+        "济南市国有资产监督管理委员会",
+        "济南市属国有企业，由市国资委监管",
         20,
         False,
     ),
     (
-        "DIST_XX",
-        "区县属企业",
-        "区/县",
-        "XX区（县）国有资产监督管理机构",
-        "如：某区（县）属国有企业",
+        "CITY_QD",
+        "青岛市属企业",
+        "市",
+        "青岛市国有资产监督管理委员会",
+        "青岛市属国有企业，由市国资委监管",
         25,
+        False,
+    ),
+    (
+        "DIST_JN_LX",
+        "济南市历下区属企业",
+        "区/县",
+        "济南市历下区国有资产监督管理机构",
+        "济南市历下区属国有企业（区县监管口径示例）",
+        28,
+        False,
+    ),
+    (
+        "CULT_SD",
+        "山东省文化类企业",
+        "省",
+        "山东省文化和旅游厅",
+        "山东省文化类国有企业（非国资委统一监管口径示例）",
+        30,
+        False,
+    ),
+    (
+        "FIN_SD",
+        "山东省金融类国资",
+        "省",
+        "山东省财政厅",
+        "山东省财政厅分管的金融类国有企业；部分省属金融类亦可能由省国资委监管",
+        35,
         False,
     ),
     (
@@ -48,27 +76,18 @@ _DEFAULT_TEMPLATES: tuple[tuple[Any, ...], ...] = (
         "中央",
         "国务院国有资产监督管理委员会",
         "国务院国资委监管的中央企业体系",
-        30,
-        False,
-    ),
-    (
-        "CULT_XX",
-        "文化类企业",
-        "省",
-        "XX省文化和旅游厅",
-        "如：山东省文化类国有企业",
         40,
         False,
     ),
-    (
-        "FIN_XX",
-        "金融类国资",
-        "省",
-        "XX省财政厅",
-        "如：山东省财政厅分管的金融类国有企业；省属金融类亦可能由省国资委监管",
-        50,
-        False,
-    ),
+)
+
+# 历史通用占位：加载初始模板时可清理（仅删除未被组织数据引用者）
+_OBSOLETE_PLACEHOLDER_SYS_IDS: tuple[str, ...] = (
+    "PROV_XX",
+    "CITY_XX",
+    "DIST_XX",
+    "CULT_XX",
+    "FIN_XX",
 )
 
 _EXPORT_COL_WIDTHS = (16, 14, 10, 22, 40, 8, 8)
@@ -173,6 +192,30 @@ def _seed_missing_templates(conn: Any) -> int:
     return inserted
 
 
+def _prune_obsolete_placeholders(conn: Any) -> list[str]:
+    """删除未被引用的历史 XX 占位 sys_id；有引用则跳过。返回已删除的代码列表。"""
+    removed: list[str] = []
+    for sys_id in _OBSOLETE_PLACEHOLDER_SYS_IDS:
+        try:
+            hit = conn.execute(
+                "SELECT 1 FROM dim_org_sys WHERE sys_id = ? LIMIT 1",
+                [sys_id],
+            ).fetchone()
+            if hit is None:
+                continue
+            node_cnt, hier_cnt = _ref_counts(conn, sys_id)
+            if int(node_cnt or 0) + int(hier_cnt or 0) > 0:
+                continue
+            root_id = _virtual_root_entity_id(sys_id)
+            conn.execute("DELETE FROM dim_org_hier WHERE sys_id = ? AND entity_id = ?", [sys_id, root_id])
+            conn.execute("DELETE FROM dim_org_node WHERE sys_id = ? AND entity_id = ?", [sys_id, root_id])
+            conn.execute("DELETE FROM dim_org_sys WHERE sys_id = ?", [sys_id])
+            removed.append(sys_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("org_sys prune placeholder %s: %s", sys_id, exc)
+    return removed
+
+
 def api_org_sys_list(conn: Any, *, active_only: bool = False) -> dict[str, Any]:
     try:
         items = _list_items(conn, active_only=active_only)
@@ -184,8 +227,8 @@ def api_org_sys_list(conn: Any, *, active_only: bool = False) -> dict[str, Any]:
     empty_hint = ""
     if not items:
         empty_hint = (
-            "尚未维护任何监管体系。可点击「加载初始模板」补全示例 sys_id（按代码精确匹配、不覆盖已有记录），"
-            "或手动新增（如 PROV_SD 山东省属企业），再下载组织维度导入模板。"
+            "尚未维护任何监管体系。可点击「加载初始模板」补全示例（PROV_SD / CITY_JN 等；"
+            "按代码精确匹配、不覆盖已有记录；均为停用），再按需启用并下载组织维度导入模板。"
         )
     return {
         "ok": True,
@@ -316,16 +359,27 @@ def api_org_sys_delete(conn: Any, body: dict[str, Any]) -> dict[str, Any]:
 
 
 def api_org_sys_bootstrap_demo(conn: Any) -> dict[str, Any]:
-    """补全缺失的初始监管体系模板（均为停用，不覆盖已有记录）。"""
+    """补全缺失的初始监管体系模板（均为停用，不覆盖已有记录）；并清理未引用的历史 XX 占位。"""
     try:
         inserted = _seed_missing_templates(conn)
+        pruned = _prune_obsolete_placeholders(conn)
         items = _list_items(conn)
-        message = (
-            f"已加载 {inserted} 条缺失的初始模板（均为停用），请按需修改并启用"
-            if inserted > 0
-            else "初始模板 sys_id 均已存在，未新增记录"
-        )
-        return {"ok": True, "items": items, "seeded_count": inserted, "message": message}
+        parts: list[str] = []
+        if inserted > 0:
+            parts.append(f"已加载 {inserted} 条缺失的初始模板（均为停用）")
+        else:
+            parts.append("初始模板 sys_id 均已存在，未新增记录")
+        if pruned:
+            parts.append(f"已清理未引用占位：{', '.join(pruned)}")
+        if inserted > 0:
+            parts.append("请按需修改并启用")
+        return {
+            "ok": True,
+            "items": items,
+            "seeded_count": inserted,
+            "pruned_sys_ids": pruned,
+            "message": "；".join(parts),
+        }
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": {"message": str(exc), "exception_type": type(exc).__name__}}
 

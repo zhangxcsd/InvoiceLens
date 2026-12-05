@@ -40,3 +40,44 @@ export const sheetMappingOptionsFallback = [
 
 export const defaultTargetSheetKeysFallback = [...sheetMappingOptionsFallback] as unknown as string[]
 
+/** UI 分组：仅用于映射配置左侧列表，不改变 YAML 平级独立块语义 */
+export type SheetTypeGroupId = 'header' | 'detail' | 'special'
+
+export const sheetTypeGroupKeys: Record<SheetTypeGroupId, readonly string[]> = {
+  header: ['发票基础信息'],
+  detail: ['信息汇总表', '货物清单'],
+  special: sheetMappingOptionsFallback.filter(
+    (k) => k !== '发票基础信息' && k !== '信息汇总表' && k !== '货物清单',
+  ),
+}
+
+export const sheetTypeGroupOrder: readonly SheetTypeGroupId[] = ['header', 'detail', 'special']
+
+/** 将候选 key 按业务分组排列；未收录的 key 落入业务专项末尾 */
+export function groupSheetCandidates(candidates: string[]): Array<{ id: SheetTypeGroupId; keys: string[] }> {
+  const remaining = new Set(candidates)
+  const groups: Array<{ id: SheetTypeGroupId; keys: string[] }> = []
+
+  for (const id of sheetTypeGroupOrder) {
+    const keys: string[] = []
+    for (const k of sheetTypeGroupKeys[id]) {
+      if (remaining.has(k)) {
+        keys.push(k)
+        remaining.delete(k)
+      }
+    }
+    if (id === 'special') {
+      // 保持候选原有相对顺序追加未知项
+      for (const k of candidates) {
+        if (remaining.has(k)) {
+          keys.push(k)
+          remaining.delete(k)
+        }
+      }
+    }
+    if (keys.length > 0) groups.push({ id, keys })
+  }
+
+  return groups
+}
+

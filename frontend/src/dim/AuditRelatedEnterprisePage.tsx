@@ -13,6 +13,12 @@ import {
   type InvoiceCoverageSoeOption,
 } from '../config/localApi'
 import type { NavKey } from '../types'
+import {
+  DIM_TABLE_BASE,
+  DIM_TABLE_PAGE_SIZE_OPTIONS,
+  DIM_TABLE_TH_STICKY,
+} from './dimDataTableShared'
+import { DimTablePagination } from './DimTablePagination'
 import { navToSubjectLibrary } from './subjectLibraryNav'
 import { DWD_DIM_EXTRA_FOCUS_TASKS, navToDwdDimWithTask } from '../dwd/dwdDimNav'
 
@@ -37,6 +43,7 @@ function defaultPracticeStatYear(yearOptions: string[], apiDefault?: string | nu
 
 export function AuditRelatedEnterprisePage(props: { onNav?: (k: NavKey) => void }) {
   const ui = t.auditRelatedEnterpriseUi
+  const tableUi = t.dimDataTableUi
   const [statYears, setStatYears] = useState<string[]>([])
   const [rosterYears, setRosterYears] = useState<string[]>([])
   const [level1Years, setLevel1Years] = useState<string[]>([])
@@ -64,6 +71,8 @@ export function AuditRelatedEnterprisePage(props: { onNav?: (k: NavKey) => void 
   const [mappingHint, setMappingHint] = useState<string | null>(null)
   const [listTotal, setListTotal] = useState(0)
   const [listLimit, setListLimit] = useState(2000)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState<number>(DIM_TABLE_PAGE_SIZE_OPTIONS[1])
 
   const yearOptions = useMemo(() => buildYearOptions(statYears), [statYears])
   const effectiveStatYear = useMemo(() => {
@@ -255,14 +264,30 @@ export function AuditRelatedEnterprisePage(props: { onNav?: (k: NavKey) => void 
 
   const currentListHint =
     listView === 'reported'
-      ? ui.reportedHint.replace('{year}', effectiveStatYear || '—').replace('{count}', String(listTotal))
+      ? ui.reportedHint.replace('{year}', effectiveStatYear || '—')
       : listView === 'all'
-        ? ui.allListHint.replace('{year}', effectiveStatYear || '—').replace('{count}', String(listTotal))
+        ? ui.allListHint.replace('{year}', effectiveStatYear || '—')
         : listView === 'unmapped'
-          ? ui.unmappedHint.replace('{year}', effectiveStatYear || '—').replace('{count}', String(listTotal))
+          ? ui.unmappedHint.replace('{year}', effectiveStatYear || '—')
           : listView === 'mapping_pending'
-            ? ui.mappingPendingHint.replace('{year}', effectiveStatYear || '—').replace('{count}', String(listTotal))
-            : ui.unreportedHint.replace('{year}', effectiveStatYear || '—').replace('{count}', String(listTotal))
+            ? ui.mappingPendingHint.replace('{year}', effectiveStatYear || '—')
+            : ui.unreportedHint.replace('{year}', effectiveStatYear || '—')
+
+  const displayCount = listView === 'mapping_pending' ? mappingRows.length : listRows.length
+  const totalPages = Math.max(1, Math.ceil(Math.max(displayCount, 1) / pageSize))
+  const effectivePage = Math.min(page, totalPages)
+  const pagedListRows = useMemo(() => {
+    const start = (effectivePage - 1) * pageSize
+    return listRows.slice(start, start + pageSize)
+  }, [effectivePage, listRows, pageSize])
+  const pagedMappingRows = useMemo(() => {
+    const start = (effectivePage - 1) * pageSize
+    return mappingRows.slice(start, start + pageSize)
+  }, [effectivePage, mappingRows, pageSize])
+
+  useEffect(() => {
+    setPage(1)
+  }, [listView, listRows, mappingRows, fetchParams])
 
   const hasRosterForYear = rosterYears.includes(effectiveStatYear)
   const hasLevel1OnlyForYear = !hasRosterForYear && level1Years.includes(effectiveStatYear)
@@ -295,7 +320,8 @@ export function AuditRelatedEnterprisePage(props: { onNav?: (k: NavKey) => void 
   ]
 
   return (
-    <div className="w-full px-5 py-6">
+    <div className="flex h-full min-h-0 w-full flex-col px-5 py-6">
+      <div className="shrink-0">
       <PrototypePageHeader
         title={ui.pageTitle}
         note={ui.pageDesc}
@@ -304,7 +330,7 @@ export function AuditRelatedEnterprisePage(props: { onNav?: (k: NavKey) => void 
       />
       {metaHint ? <p className="-mt-3 mb-2 text-il-meta text-amber-800">{metaHint}</p> : null}
       {loadErr ? <p className="mb-2 text-il-meta text-red-600">{loadErr}</p> : null}
-      {loading ? <p className="mb-2 text-il-meta text-text-3">加载中…</p> : null}
+      {loading ? <p className="mb-2 text-il-meta text-text-3">{tableUi.tableLoading}</p> : null}
 
       <Card title={ui.compareTitle}>
         <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:gap-x-3 sm:gap-y-3">
@@ -437,9 +463,14 @@ export function AuditRelatedEnterprisePage(props: { onNav?: (k: NavKey) => void 
           ) : null}
         </div>
       </Card>
+      </div>
 
-      <Card title={currentListTitle}>
-        <div className="mb-3 flex flex-wrap items-center gap-2">
+      <Card
+        title={currentListTitle}
+        className="!mb-0 flex min-h-0 flex-1 flex-col overflow-hidden"
+        bodyClassName="flex min-h-0 flex-1 flex-col pt-0"
+      >
+        <div className="mb-3 flex shrink-0 flex-wrap items-center gap-2">
           {listTabs.map((item) => (
             <button
               key={item.key}
@@ -459,29 +490,31 @@ export function AuditRelatedEnterprisePage(props: { onNav?: (k: NavKey) => void 
             </button>
           ))}
         </div>
-        <div className="mb-2 text-il-meta text-text-3">{currentListHint}</div>
+        <div className="mb-2 shrink-0 text-il-meta text-text-3">{currentListHint}</div>
         {listTotal > listLimit ? (
-          <div className="mb-2 text-il-meta text-amber-800">
-            当前仅展示前 {listLimit} 条，共命中 {listTotal} 条，请缩小筛选条件。
+          <div className="mb-2 shrink-0 text-il-meta text-amber-800">
+            {ui.listTruncatedHint
+              .replace('{limit}', String(listLimit))
+              .replace('{total}', String(listTotal))}
           </div>
         ) : null}
         {listView === 'mapping_pending' ? (
-          <div className="overflow-x-auto rounded-sm border border-border-light">
-            <table className="w-full min-w-[1080px] border-collapse text-il-page-desc">
+          <div className="min-h-0 flex-1 overflow-auto rounded-sm border border-border-light">
+            <table className={`${DIM_TABLE_BASE} min-w-[1080px]`}>
               <thead>
-                <tr className="border-b border-border-light bg-[#fafbfd] text-left text-il-label text-text-3">
-                  <th className="px-3 py-2 font-medium">{ui.colEnterpriseName}</th>
-                  <th className="px-3 py-2 font-medium">{ui.colTaxpayerId}</th>
-                  <th className="px-3 py-2 font-medium">{ui.colMapStatus}</th>
-                  <th className="px-3 py-2 font-medium">{ui.colPendingReason}</th>
-                  <th className="px-3 py-2 font-medium">{ui.colMatchKey}</th>
-                  <th className="px-3 py-2 font-medium">{ui.colLinkedEnterprise}</th>
-                  {props.onNav ? <th className="px-3 py-2 font-medium">{ui.colActions}</th> : null}
+                <tr className="text-left text-il-label text-text-3">
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.colEnterpriseName}</th>
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.colTaxpayerId}</th>
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.colMapStatus}</th>
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.colPendingReason}</th>
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.colMatchKey}</th>
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.colLinkedEnterprise}</th>
+                  {props.onNav ? <th className={DIM_TABLE_TH_STICKY}>{ui.colActions}</th> : null}
                 </tr>
               </thead>
               <tbody className="text-text-2">
-                {mappingRows.length > 0 ? (
-                  mappingRows.map((row) => (
+                {pagedMappingRows.length > 0 ? (
+                  pagedMappingRows.map((row) => (
                     <tr key={`${row.taxpayer_id}_${row.enterprise_name_std}`} className="border-b border-border-light last:border-b-0">
                       <td className="px-3 py-2.5 font-medium text-text">{row.enterprise_name_raw || '—'}</td>
                       <td className="px-3 py-2.5 font-mono text-[12px] text-text">{row.taxpayer_id || '—'}</td>
@@ -524,26 +557,26 @@ export function AuditRelatedEnterprisePage(props: { onNav?: (k: NavKey) => void 
             </table>
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-sm border border-border-light">
-            <table className="w-full min-w-[1320px] border-collapse text-il-page-desc">
+          <div className="min-h-0 flex-1 overflow-auto rounded-sm border border-border-light">
+            <table className={`${DIM_TABLE_BASE} min-w-[1320px]`}>
               <thead>
-                <tr className="border-b border-border-light bg-[#fafbfd] text-left text-il-label text-text-3">
-                  <th className="px-3 py-2 font-medium">{ui.colEnterpriseName}</th>
-                  <th className="px-3 py-2 font-medium">{ui.colTaxpayerId}</th>
-                  <th className="px-3 py-2 font-medium">{ui.unreportedColStateInvestor}</th>
-                  <th className="px-3 py-2 font-medium">{ui.unreportedColMgmtLevel}</th>
-                  <th className="px-3 py-2 font-medium">{ui.unreportedColMgmtParent}</th>
-                  <th className="px-3 py-2 font-medium">{ui.unreportedColPropertyLevel}</th>
-                  <th className="px-3 py-2 font-medium">{ui.unreportedColPropertyParent}</th>
-                  <th className="px-3 py-2 font-medium">{ui.unreportedColLastBatch}</th>
+                <tr className="text-left text-il-label text-text-3">
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.colEnterpriseName}</th>
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.colTaxpayerId}</th>
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.unreportedColStateInvestor}</th>
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.unreportedColMgmtLevel}</th>
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.unreportedColMgmtParent}</th>
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.unreportedColPropertyLevel}</th>
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.unreportedColPropertyParent}</th>
+                  <th className={DIM_TABLE_TH_STICKY}>{ui.unreportedColLastBatch}</th>
                   {listView === 'unmapped' && props.onNav ? (
-                    <th className="px-3 py-2 font-medium">{ui.colActions}</th>
+                    <th className={DIM_TABLE_TH_STICKY}>{ui.colActions}</th>
                   ) : null}
                 </tr>
               </thead>
               <tbody className="text-text-2">
-                {listRows.length > 0 ? (
-                  listRows.map((row) => (
+                {pagedListRows.length > 0 ? (
+                  pagedListRows.map((row) => (
                     <tr key={`${row.enterprise_id}_${row.soe_anchor_enterprise_id}`} className="border-b border-border-light last:border-b-0">
                       <td className="px-3 py-2.5 font-medium text-text">{row.enterprise_name || '—'}</td>
                       <td className="px-3 py-2.5 font-mono text-[12px] text-text">{row.enterprise_id || '—'}</td>
@@ -578,6 +611,31 @@ export function AuditRelatedEnterprisePage(props: { onNav?: (k: NavKey) => void 
                 )}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {displayCount > 0 ? (
+          <DimTablePagination
+            total={displayCount}
+            page={effectivePage}
+            pageSize={pageSize}
+            loading={loading}
+            ui={{
+              tablePagedTotalHint: ui.filterTotalHint,
+              tablePageSizeLabel: tableUi.tablePageSizeLabel,
+              tablePagePrev: tableUi.tablePagePrev,
+              tablePageNext: tableUi.tablePageNext,
+              tablePageOf: tableUi.tablePageOf,
+            }}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size)
+              setPage(1)
+            }}
+          />
+        ) : (
+          <div className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border-light pt-2">
+            <div className="text-il-meta text-text-3">{ui.filterTotalHint.replace('{total}', '0')}</div>
           </div>
         )}
       </Card>

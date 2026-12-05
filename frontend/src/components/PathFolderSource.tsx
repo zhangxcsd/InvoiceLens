@@ -100,7 +100,7 @@ export function PathFolderSource(props: PathFolderSourceProps) {
   return (
     <div className="rounded-lg border border-border bg-[#f8fafc] px-3.5 py-3">
       <div className="mb-1.5 text-il-section font-semibold text-text">{t.importUpload.pathSourceTitle}</div>
-      <p className="mb-2.5 text-il-meta leading-snug text-text-2">{t.importUpload.pathSourceDesc}</p>
+      <p className="mb-2.5 w-full text-il-meta leading-relaxed text-text-3">{t.importUpload.pathSourceDesc}</p>
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"

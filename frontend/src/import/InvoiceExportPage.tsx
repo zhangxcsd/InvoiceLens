@@ -15,7 +15,8 @@ import {
   type Level1EnterpriseYearRow,
 } from '../config/localApi'
 import { zhCN as t } from '../copy/zh-CN'
-import { readNavQueryParams } from '../utils/navHelpers'
+import type { NavKey } from '../types'
+import { navigateWithQuery, readNavQueryParams } from '../utils/navHelpers'
 import { useLicense } from '../settings/useLicense'
 
 function normTax(v: string): string {
@@ -56,7 +57,7 @@ function withGroupHeadquarters(
   ]
 }
 
-export function InvoiceExportPage() {
+export function InvoiceExportPage(props: { onNav?: (k: NavKey) => void }) {
   const ui = t.invoiceExportUi
   const license = useLicense()
   const initialQuery = useMemo(() => readNavQueryParams(), [])
@@ -91,6 +92,13 @@ export function InvoiceExportPage() {
   const [msg, setMsg] = useState<string | null>(null)
   const exportAllowed = license.exportAllowed
   const licenseHint = license.trialHint
+
+  const openRelatedDim = (nav: NavKey) => {
+    if (!props.onNav) return
+    navigateWithQuery(props.onNav, nav, {
+      stat_year: rosterYear || undefined,
+    })
+  }
 
   const flagContextHint = useMemo(() => {
     if (!sellerTaxNo) return null
@@ -367,9 +375,33 @@ export function InvoiceExportPage() {
 
         {/* ① 组织范围 */}
         <section className="space-y-2">
-          <div>
-            <h3 className="text-il-card-title font-semibold text-text">{ui.sectionOrg}</h3>
-            <p className="mt-0.5 text-il-meta text-text-3">{ui.sectionOrgHint}</p>
+          <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+            <div className="min-w-0 flex-1">
+              <h3 className="text-il-card-title font-semibold text-text">{ui.sectionOrg}</h3>
+              <p className="mt-0.5 text-il-meta text-text-3">{ui.sectionOrgHint}</p>
+            </div>
+            {props.onNav ? (
+              <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-il-meta">
+                <span className="text-text-3">{ui.orgRelatedLinksHint}</span>
+                <button
+                  type="button"
+                  className="text-accent hover:underline"
+                  onClick={() => openRelatedDim('dim_enterprise_year_roster')}
+                >
+                  {ui.linkRoster}
+                </button>
+                <span className="text-border" aria-hidden>
+                  ·
+                </span>
+                <button
+                  type="button"
+                  className="text-accent hover:underline"
+                  onClick={() => openRelatedDim('dim_level1_enterprise_year')}
+                >
+                  {ui.linkLevel1}
+                </button>
+              </div>
+            ) : null}
           </div>
           <div className="flex flex-wrap items-end gap-x-2 gap-y-1.5">
             <label className="flex w-[4.75rem] shrink-0 flex-col gap-0.5">
@@ -421,7 +453,21 @@ export function InvoiceExportPage() {
           </div>
 
           {groups.length === 0 && !groupsLoading ? (
-            <p className="text-il-meta text-warn">{ui.groupEmpty}</p>
+            <p className="text-il-meta text-warn">
+              {ui.groupEmpty}
+              {props.onNav ? (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    className="text-accent hover:underline"
+                    onClick={() => openRelatedDim('dim_level1_enterprise_year')}
+                  >
+                    {ui.groupEmptyOpenLevel1}
+                  </button>
+                </>
+              ) : null}
+            </p>
           ) : memberMode === 'selected' ? (
             <div className="max-w-2xl rounded border border-border-light bg-bg/40 px-2 py-1.5">
               <div className="mb-1 flex flex-wrap items-center gap-1.5">

@@ -150,6 +150,7 @@ export const zhCN = {
     dimVersion: '年度口径版本',
     dimAuditRelatedLibrary: '发票报送覆盖分析',
     dimLevel1EnterpriseYear: '年度一级企业名单',
+    /** @deprecated 侧栏已取消该可展开层；业务说明文案可仍用「被审企业」表述 */
     dimAuditedEnterprise: '被审企业组织',
     dimAuditedGroupRegistry: '主数据台账',
     dimAuditedGroupYearScope: '年度成员口径',
@@ -275,9 +276,6 @@ export const zhCN = {
   fieldMappingUi: {
     prototypeBadge: '',
     templatesPrototypeBadge: '',
-    sourceLive: '已接通',
-    sourceOffline: '离线',
-    sourceLabelPrefix: '来源：',
     loadFromApiFailed: '无法从本地 API 加载字段映射，已显示内置兜底配置。',
     apiUnavailableHint:
       '说明：该能力已实现。开发模式（npm run dev）下默认通过 Vite 将「同源 /api」代理到 127.0.0.1:8765。日常请在仓库根目录双击 dev.bat（单窗口同时起 API 与 Vite）；若仅用 npm run dev，须另开 dev.bat api。若仍失败：检查 8765、防火墙；或在前端 .env 设置 VITE_LOCAL_API_BASE 直连。',
@@ -291,26 +289,26 @@ export const zhCN = {
     saveDisabledNoChanges: '没有未保存的修改',
     configPageTitle: 'ODS层映射配置',
     configPageBody:
-      '维护「标准字段（建议与 ODS 列名一致）↔ 业务含义（label_zh）与表头别名（aliases）」对照关系，供格式检测与 Excel→ODS 使用。打开本页会从本地 API 拉取 config/field_mapping.yaml；可编辑已有字段，在「全局默认」下可用「添加字段」；在「按 Sheet 类型」下还可使用「表头检测」对照样例 Excel 补键。保存后写回磁盘并保留 sheet_header_slugs 等未编辑块。',
-    configYamlHint:
-      '配置文件路径：项目根目录 config/field_mapping.yaml。修改后可在「数据导入」页使用「刷新映射」或重启本地 API 使前端加载最新定义。',
-    configOdsDwdHint:
-      '设计建议：ODS 层字段命名尽量稳定、语义清晰，后续 DWD 可在同义列上叠加清洗规则（如丢弃「序号」、补充维度外键），避免在 DWD 再猜 Excel 原始表头。',
-    toolsBatchHint:
-      '批量从样本目录归纳字段可运行：python tools/generate_field_mapping_from_samples.py（详见仓库 README）。',
+      '维护标准字段与业务含义、表头别名的对照，供格式预检与 Excel→ODS 使用。配置文件：config/field_mapping.yaml。「全局默认」可添加字段；「按 Sheet 类型」可用表头检测补键。保存后写回该文件；修改后可在数据导入页刷新映射',
     contextCardTitle: '配置上下文',
     modeGlobal: '全局默认',
     modeSheet: '按 Sheet 类型',
-    modeGlobalHint: '适用于多数票种的默认块；未单独覆盖的 Sheet 类型将回退到此处定义。',
+    modeGlobalHint: '适用于多数票种的默认块；未单独覆盖的 Sheet 类型将回退到此处定义',
     sheetPickLabel: '选择 Sheet 类型',
+    sheetPickHint: '先选定类型，右侧再改该类型的对照',
+    sheetGroupHeader: '票面主表',
+    sheetGroupDetail: '明细同源',
+    sheetGroupSpecial: '业务专项',
     sheetHasOverride: '已有 YAML 独立块',
+    sheetOverrideBadge: '独立块',
+    sheetNoOverrideBadge: '回退默认',
     gotoUpload: '前往数据导入（验证映射）',
     tableCardTitle: '字段对照表',
     globalCoverageHint:
-      '「表头检测」需对照具体样例表：请切换到「按 Sheet 类型」并选定目标 Sheet 后使用。若要把检出列一并写入全局 default，可在导入时选择「当前 Sheet + 全局 default」。',
+      '「表头检测」需对照具体样例表：请切换到「按 Sheet 类型」并选定目标 Sheet 后使用。若要把检出列一并写入全局 default，可在导入时选择「当前 Sheet + 全局 default」',
     sheetContextBanner:
-      '当前编辑 Sheet：{name}。仅列出 YAML 中该子块已声明的字段；灰色占位为全局 default 原文（未写入本 Sheet 时生效）。本块有填写则以本块为准。',
-    sheetNoBlockRows: '当前 YAML 中尚无该 Sheet 的 `sheets` 子块，或块内无字段；请先在其他工具中生成块，或切换到「全局默认」编辑。',
+      '当前编辑 Sheet：{name}。仅列出 YAML 中该子块已声明的字段；灰色占位为全局 default 原文（未写入本 Sheet 时生效）。本块有填写则以本块为准',
+    sheetNoBlockRows: '当前 YAML 中尚无该 Sheet 的 `sheets` 子块，或块内无字段；请先在其他工具中生成块，或切换到「全局默认」编辑',
     searchPlaceholder: '搜索字段 key / 中文名 / 别名…',
     tableSearchNoMatch: '没有符合搜索条件的行。',
     refreshFromServer: '从服务器刷新',
@@ -333,13 +331,14 @@ export const zhCN = {
       exact: '归一化等价',
       contains: '等价或包含',
     },
-    requiredTag: '必填',
+    /** 展示用标签；与 Excel→ODS 识别键「三选一」规则对齐，非 YAML 可编辑项 */
+    requiredTag: '识别键',
+    requiredTagTitle:
+      'Excel→ODS 时：发票代码 / 发票号码 / 数电票号码至少其一有值即可；三键全空才拒收。本标签仅作说明，不写入 field_mapping.yaml',
     statusAligned: '已对齐',
     statusReview: '待复核',
     statusModified: '已修改',
     statusEditing: '编辑中',
-    tableFootnote:
-      '按 Sheet 编辑时灰色占位为全局 default 原文；本块有 label_zh / aliases 则以本块为准。别名多行、失焦按行解析写回。',
     addFieldToggle: '添加字段',
     addFieldTitle: '新增标准字段',
     addFieldOdsLabel: 'ODS 字段名（蛇形）',
@@ -384,7 +383,7 @@ export const zhCN = {
     addFieldSuccess: '已加入当前编辑（未自动保存）。',
     templatesPageTitle: '模板管理',
     templatesPageBody:
-      '管理可复用的字段映射模板：内置默认来自 config/field_mapping.yaml；自定义模板持久化在 data/config/field_mapping_templates.json。可将模板设为当前生效并写回 field_mapping.yaml。',
+      '管理可复用的字段映射模板：内置默认来自 config/field_mapping.yaml；自定义模板持久化在 data/config/field_mapping_templates.json。可将模板设为当前生效并写回 field_mapping.yaml',
     templatesInfoBanner:
       '「设为当前」会将所选模板的 default / sheets 写回 field_mapping.yaml（会先备份 .bak）。内置默认模板只读，可复制后编辑。',
     templatesSourceHint: '运行时映射来源：{source}',
@@ -493,7 +492,7 @@ export const zhCN = {
   importUpload: {
     title: '数据导入',
     description:
-      '作业台：在本页选择本机目录或加入 Excel 队列，完成「格式检测」（硬门槛）后填写批次并「开始导入」写入 ODS；支持金税三期/四期常见格式，推荐本机路径直读、不上传副本。',
+      '作业台：在本页选择本机目录或加入 Excel 队列，完成「格式检测」（硬门槛）后填写批次并「开始导入」写入 ODS；支持金税三期/四期常见格式，推荐本机路径直读、不上传副本',
     batchConfig: '批次配置',
     labelBatchDate: '批次基准日期',
     batchDatePlaceholder: 'YYYYMMDD',
@@ -546,7 +545,7 @@ export const zhCN = {
     pathPlaceholder: '—',
     pathSourceTitle: '本机目录（推荐）',
     pathSourceDesc:
-      '选择或填写本机文件夹绝对路径，由本地 API 扫描 Excel。格式检测需再点「格式检测」；导入时直接读盘，不另存上传副本。',
+      '选择或填写本机文件夹绝对路径，由本地 API 扫描 Excel。格式检测需再点「格式检测」；导入时直接读盘，不另存上传副本',
     pathSourcePickFolder: '本机选择文件夹',
     pathSourcePlaceholder: '例如 D:\\PythonCode\\InvoiceLens\\Source_Data\\Invoice',
     pathSourceScan: '扫描目录',
@@ -563,7 +562,7 @@ export const zhCN = {
     formatPrecheckRun: '运行格式预检',
     formatCheckPageTitle: '格式预检',
     formatCheckPageBody:
-      '诊断台：先对照 sheet_mapping 做 Sheet 类型覆盖分析，再对当前队列做轻量格式预检。正式写入 ODS 请在「数据导入」页独立完成格式检测与导入。',
+      '诊断台：先做 Sheet 类型覆盖分析（含未涵盖表），再对「已命中已知类型」的工作表做轻量格式预检；未涵盖表不进字段预检。正式写入 ODS 请在「数据导入」页独立完成格式检测与导入',
     formatCheckPageNavImport: '前往数据导入',
     formatCheckPageNavImportTitle: '切换到「数据导入」页',
     formatCheckQueueEmpty: '暂无文件。请用上方本机目录扫描，或展开「浏览器选文件」。',
@@ -576,18 +575,23 @@ export const zhCN = {
     formatCheckQueueOverUploadCap: '≥单文件上限（{mb}MB）：{count} 个',
     formatPrecheckSectionTitle: '运行格式预检',
     formatPrecheckSectionDesc:
-      '按映射中全部 Sheet 类型对照表头与结构（表头可读性、必要 Sheet、标准字段缺项等）。本机路径队列由本地 API 检测。格式预检不做「类型 → 实际表名」汇总；类型覆盖请用上方「Sheet 类型覆盖分析」。',
+      '仅对已命中已知类型（sheet_mapping）的工作表检查表头/结构/标准字段；未涵盖在已知类型中的表不会进入本预检。类型→实际表名覆盖请用上方「Sheet 类型覆盖分析」。本机路径队列由本地 API 检测。',
     queueFolderSource: '来源文件夹：{folder}（本批纳入 {count} 个 Excel）',
-    queueFolderSources: '来源文件夹：{folders}（本批纳入 {count} 个 Excel）',
+    /** 多子目录时只展示公共父路径，避免罗列每个明细文件夹 */
+    queueFolderSources:
+      '来源文件夹：{folder}（其下 {subdirCount} 个文件夹 · 本批纳入 {count} 个 Excel）',
+    /** 无单一公共父路径时，仅显示文件夹数量摘要 */
+    queueFolderSourcesCountOnly: '来源文件夹：共 {subdirCount} 个（本批纳入 {count} 个 Excel）',
     queueFolderUnknown: '已选文件来自文件夹选择或拖入（浏览器仅能显示相对路径，见各行右侧）',
     formatCheckParamsCard: '检测参数（单文件上限与目标 Sheet）',
     /** Sheet 覆盖分析（格式预检页主能力） */
     sheetCoverageCardTitle: 'Sheet 类型覆盖分析',
     /** 默认一行摘要；完整职责说明见 sheetCoverageCardHelp */
-    sheetCoverageCardDesc: '按 sheet_mapping 对照队列中的实际工作表名；本机路径走本地 API。',
+    sheetCoverageCardDesc:
+      '按 sheet_mapping 对照实际工作表名；未涵盖表不会进入下方格式预检。本机路径走本地 API。',
     sheetCoverageCardHelpLabel: '说明',
     sheetCoverageCardHelp:
-      '按 config/sheet_mapping.yaml 中的全部类型 key，扫描工作表标签：汇总「类型 → 实际表名」，并标出未命中任何类型的物理表，便于补全映射配置。本机路径队列由本地 API 按路径轻量读取（不上传、不读表头）；与下方「格式预检」职责不同——预检查结构/字段能否导入，本卡片查类型映射覆盖。',
+      '按 config/sheet_mapping.yaml 中的全部类型 key，扫描工作表标签：汇总「类型 → 实际表名」，并标出未命中任何类型的物理表，便于补全映射配置。未涵盖的表不会进入下方「格式预检」的标准字段检查——须先在此补类型映射。本机路径队列由本地 API 按路径轻量读取（不上传、不读表头）。',
     sheetCoverageScanButton: '扫描当前队列中的工作表',
     sheetCoverageScanning: '扫描中…',
     /** Sheet 覆盖扫描逐文件进度 */
@@ -599,6 +603,8 @@ export const zhCN = {
     /** 本机路径队列按钮旁短提示；详细说明见上方「说明」 */
     sheetCoveragePathQueueHint: '本机路径：本地 API 直读（不上传）。',
     sheetCoverageByType: '已知类型（YAML / sheet_mapping）与实际工作表名',
+    /** 可折叠标题：带已命中类型数 */
+    sheetCoverageByTypeWithCount: '已知类型（YAML / sheet_mapping）与实际工作表名（已命中 {count} 类）',
     sheetCoverageMultiMatchHint:
       '同一物理表名可能出现在多行：工作表标签同时命中多个类型 key 的「包含」规则时，与导入链路的表类型判定一致。',
     sheetCoverageColType: '类型 key',
@@ -607,14 +613,23 @@ export const zhCN = {
     /** 已知类型表在隐藏「未命中」行后，若整表无数据时的占位说明 */
     sheetCoverageByTypeEmpty: '本队列中暂无工作表命中已列出的类型 key（相对 sheet_mapping 表名规则）。',
     sheetCoverageUnmapped: '未涵盖在已知类型中的工作表',
+    /** 可折叠标题：带未匹配条数 */
+    sheetCoverageUnmappedWithCount: '未涵盖在已知类型中的工作表（{count}）',
     sheetCoverageAllMapped: '当前队列中，所有工作表均至少命中一个已知类型 key。',
     sheetCoverageUnmappedHint:
-      '下列工作表名与当前 sheet_mapping 中的任一类型 key 均无法按「表名包含 key」规则匹配。若业务上需要导入这些表，请在 config/sheet_mapping.yaml 等配置中补充类型或调整匹配键。',
+      '下列工作表名与当前 sheet_mapping 中的任一类型 key 均无法按「表名包含 key」规则匹配，因此不会进入下方格式预检的标准字段检查。若业务上需要导入，请先在 config/sheet_mapping.yaml 补充类型或调整匹配键，再运行格式预检。',
     sheetCoveragePerFileDetail: '每个 Excel 里有哪些工作表（逐文件展开）',
     sheetCoveragePerFileDetailIntro:
       '上面的表是「整队列汇总」；这里是「按文件拆开」：逐个文件列出工作簿内全部工作表名。若上面有「未涵盖在已知类型中的工作表」，可在此对照是哪一个文件、哪一张表，便于改 config/sheet_mapping.yaml 或检查金税导出是否缺表。',
     sheetCoverageSheetsInBook: '工作簿内全部工作表',
     sheetCoverageUnmatchedInThisFile: '本文件中未命中已知类型的表',
+    /** 双击文件名用本机默认程序打开 Excel */
+    sheetCoverageOpenFileHint: '本机路径队列：双击文件名可用系统默认程序打开该 Excel。',
+    sheetCoverageOpenFileTitle: '双击：用本机默认程序打开',
+    sheetCoverageOpenFileNeedPath: '仅本机路径队列支持直接打开；浏览器上传可双击下载后查看。',
+    sheetCoverageOpenFileDownloadTitle: '双击：下载到本机后查看',
+    sheetCoverageOpenFileOpening: '正在打开…',
+    sheetCoverageOpenFileFailed: '打开失败：{reason}',
     formatPassedFromHandoff:
       '检测到旧版入口带入的队列（不含检测结论）。请在本页重新执行格式检测后再导入。',
     formatChecking: '检测中…',
@@ -638,11 +653,28 @@ export const zhCN = {
     formatPrecheckFailed: '格式预检未通过，请查看队列中各文件下的原因说明；仍可查看上方 Sheet 覆盖分析。',
     /** 与「YAML 未覆盖表头」分块展示 */
     formatCheckBlockStructure: '结构 / 标准字段问题',
+    formatCheckBlockStructureHint:
+      '本表只含「类型已命中」的工作表：左侧序号 · 类型 key · 文件/工作表 · 未识别描述。未涵盖在已知类型中的表不会出现在此。按类型 key 排序；双击文件名可打开本机 Excel',
     formatCheckBlockYaml: 'YAML 未覆盖表头（ODS层映射配置）',
+    formatCheckBlockYamlHint:
+      '同样仅针对类型已命中的工作表：表头多出的列在 field_mapping / sheet_header_slugs 中尚未收录。双击文件名可打开本机 Excel',
+    formatCheckColIndex: '#',
+    formatCheckColTypeKey: '类型 key',
+    formatCheckColSheet: '文件 · 工作表',
+    formatCheckColDescription: '未识别描述',
+    formatCheckTypeUnclassified: '（未归类）',
+    formatCheckFileLevelIssues: '其它 / 文件级问题',
+    formatCheckFileLevelIssuesWithCount: '其它 / 文件级问题（{count}）',
+    /** 顶部失败摘要：结构问题拆成明细 + 文件级，避免与表内序号不一致 */
+    formatCheckCountSheetAndFile:
+      '{sheet} 条工作表明细、{file} 条文件级（结构/标准字段共 {total}）',
+    formatCheckCountSheetOnly: '{sheet} 条结构/标准字段',
+    formatCheckCountFileOnly: '{file} 条文件级结构问题',
+    formatCheckYamlCount: '{count} 项 YAML 未覆盖表头',
     formatCheckYamlHelp:
-      '可将表头与建议英文 key 写入 config/field_mapping.yaml 的 sheet_header_slugs，或对样例目录运行 tools/sync_sheet_block_from_samples.py。',
+      '可将表头与建议英文 key 写入 config/field_mapping.yaml 的 sheet_header_slugs，或对样例目录运行 tools/sync_sheet_block_from_samples.py',
     formatIdleHint:
-      '队列就绪后点击「运行格式预检」（不会自动开始）。预检查结构与字段，范围默认为 sheet_mapping 全部类型；类型→表名覆盖请单独点上方「扫描当前队列中的工作表」。',
+      '队列就绪后点击「运行格式预检」（不会自动开始）。预检只检查已命中已知类型的工作表的结构与标准字段；未涵盖表请先用上方「扫描当前队列中的工作表」处理。',
     startImport: '开始导入',
     startImportNeedFormat: '请先通过格式检测',
     /** 已通过检测但目标 Sheet 与检测时不一致（或超出已检测范围） */
@@ -725,7 +757,7 @@ export const zhCN = {
   odsOverviewUi: {
     pageTitle: 'ODS数据概览',
     pageBody:
-      '跨批次查看已进入 ODS 层的库存结构：批次/会话规模、表类型分布与落盘目录。本页只读；逐表预览与删除请下钻「ODS数据管理」，导入动作复盘见「历史导入」。',
+      '本页只读总览 ODS 库存；逐表预览与删除请下钻「ODS数据管理」，导入动作复盘见「历史导入」',
     refresh: '刷新',
     refreshing: '刷新中…',
     loading: '加载中…',
@@ -733,51 +765,38 @@ export const zhCN = {
     loadError: '无法加载 ODS 库存总览',
     linkDataPreview: '打开 ODS数据管理',
     linkImportLedger: '打开历史导入',
-    kpiTitle: '库存概览',
-    kpiBatches: '批次数',
-    kpiSessions: '会话数',
-    kpiSessionsWithPq: '含产物 {n}',
-    kpiTableTypes: '表类型数',
-    kpiTotalRows: '读入行合计',
-    kpiRowsWritten: '写出行合计',
-    kpiFiles: '源文件数',
-    kpiDiskBytes: '磁盘占用',
-    kpiDiskParquet: '磁盘文件',
-    kpiLatest: '最近落盘',
+    kpiSummaryRowsIn: '读入',
+    kpiSummaryRowsOut: '写出',
+    kpiSummaryLatest: '最近落盘',
+    kpiSummaryPath: '路径',
+    kpiSummaryDiskBytes: '占用',
+    kpiSummaryDiskFiles: '文件',
+    kpiSummaryDiskBatches: '批次目录',
+    kpiSummaryReconcileOk: '对账正常',
     kpiGoSessionsTitle: '滚动到本页会话摘要',
-    kpiGoTableTypesTitle: '滚动到本页表类型分布',
     emptyKpi: '暂无导入日志',
-    odsDirLabel: '落盘根目录',
     odsDirUnknown: '（刷新后从 API 获取）',
     odsDirOpenExplorer: '在资源管理器中打开',
     odsDirOpening: '正在打开…',
     odsDirOpenFailed: '打开失败',
-    truncatedHint: '仅扫描最近 {scanned} 条会话（上限 {limit}），统计可能不完整。',
-    storageTitle: '存储与对账',
-    storageHint:
-      '磁盘占用按 ODS 根目录下「批次=」分区内的 .parquet 文件统计（不读文件内容）。对账为只读提示，不会自动修复。',
+    truncatedHint: '仅扫描最近 {scanned} 条会话（上限 {limit}），统计可能不完整',
     storageMissingDir: '落盘根目录不存在或尚未创建',
-    storageScanTruncated: '磁盘扫描达到文件上限，占用统计可能不完整。',
-    storageManifests: 'Manifest 文件 {n}',
+    storageScanTruncated: '磁盘扫描达到文件上限，占用统计可能不完整',
+    storageManifests: 'Manifest {n}',
     storageError: '磁盘扫描异常',
-    reconcileOk: '台账 / 日志 / 磁盘暂未发现不一致',
     reconcileReportMissingLog: '导入台账仍标「有效」，但加载日志已无对应会话：{n}',
     reconcileLogMissingDisk: '加载日志登记了 Parquet 路径，但磁盘文件均不存在：{n}',
     reconcileOrphanDisk: '磁盘有批次目录，但不在本页扫描到的加载日志中：{n}',
     reconcileOpenLedger: '打开历史导入核对',
-    tableTypesTitle: '表类型分布',
-    tableTypesHint:
-      '按 Parquet 路径中的「表类型=」分区聚合。「本表路径」只计该表类型，与下方「会话路径」口径不同。点击一行可筛选会话；行数精确统计将在后续版本补充。',
     emptyTableTypes: '暂无表类型产物',
-    filterTableTypeChip: '已筛选表类型：{type}',
-    filterClear: '清除筛选',
-    filterSelectedHint: '已选 · 再点取消',
-    filterIdleHint: '点击上方表类型可筛选本区会话；路径列在筛选后显示「本表 / 会话」。',
-    filterPathsHint: '路径列显示「本表 / 会话」：前者仅计当前筛选表类型，后者为该会话全部 Parquet 路径。若本表为「—」，多半是本地 API 未加载最新拆分字段，请重启后再刷新。',
+    filterTableTypeLabel: '表类型',
+    filterAll: '全部',
+    filterAllTitle: '显示全部会话',
+    filterSelectedHint: '再点取消筛选',
     filterEmptySessions: '当前筛选下暂无会话（该表类型可能仅出现在已截断的更早会话中）',
     sessionsTitle: '会话摘要',
-    sessionsHint:
-      '按导入会话列出明细，并显示所属批次。「会话路径」为该会话全部表类型的 Parquet 合计，不是上方某一行的「本表路径」之和。「读入行」为 Excel 解析行；「写出行」为实际落盘行（跳过重复时写出为 0）。「差额」= 读入 − 写出：有拒收样本时可点击在本行展开核对；完整报告请用「导入台账」。',
+    sessionsHint: '按导入会话查看落盘结果。差额可点开核对；完整报告见导入台账',
+    sessionsHintFiltered: '已按表类型筛选会话。差额可点开核对；完整报告见导入台账',
     emptySessions: '暂无会话',
     colRowsDelta: '差额',
     colRowsDeltaTitle: '读入行 − 写出行：未写入 ODS 的行数（行级拒收或合计行跳过等）',
@@ -798,16 +817,8 @@ export const zhCN = {
       '当前会话日志未记录拒收样本（常见于旧导入）。差额仍有效；完整动作与文件级说明请打开「导入台账」。',
     rowsDeltaSummaryOnlyBody: '差额主要来自合计/汇总行静默跳过，一般不是异常拒收。',
     rowsDeltaMoreSamples: '另有样本未全部展示，完整清单见导入台账。',
-    colTitle: '名称',
-    colTableType: '表类型',
-    colTablePaths: '本表路径',
-    colTablePathsTitle: '仅统计该表类型下的 Parquet 路径条数',
-    colSessionPaths: '会话路径',
-    colSessionPathsTitle: '该会话全部表类型的 Parquet 路径合计',
-    colSessionPathsFiltered: '本表 / 会话',
-    colSessionPathsFilteredTitle: '本表路径 / 会话路径：前者仅计当前筛选表类型，后者为该会话全部路径',
-    colBatches: '批次数',
-    colSessions: '会话数',
+    colRowNo: '行号',
+    colRowNoTitle: '当前列表中的行号（随筛选变化；不是 Excel 业务序号）',
     colSessionId: '会话 ID',
     colBatchId: '批次 ID',
     colLoadTime: '落盘时间',
@@ -821,11 +832,21 @@ export const zhCN = {
     openLedger: '导入台账',
   },
 
+
   /** ODS数据管理（开发阶段：仅 ODS 真实数据，无演示兜底） */
   dataPreviewUi: {
     pageTitle: 'ODS数据管理',
     pageBody:
-      'Excel→ODS 落盘管理：按批次/会话预览已写入 ODS 的抽样行，并可删除会话或整个批次。默认仅列出仍有 Parquet 产物的会话；纯跳过或已被覆盖摘空的可勾选「含无产物会话」查看。导入动作台账见「历史导入」；ODS→DWD 加工历史见数据工厂「历史批次记录」。',
+      'Excel→ODS 落盘管理：按批次/会话预览已写入 ODS 的抽样行，并可删除会话或整个批次。默认仅列出仍有 Parquet 产物的会话；纯跳过或已被覆盖摘空的可勾选「含无产物会话」查看。导入动作台账见「历史导入」；ODS→DWD 加工历史见数据工厂「历史批次记录」。表类型 Tab 由本会话实际落盘的 Parquet 动态决定：有几种表类型即显示几个；标题与顺序与 config/sheet_mapping.yaml 中首次出现的 Sheet 名一致。若导入文件未含某类 Sheet，则不会出现对应 Tab。',
+    /** 页顶说明默认折叠，节省纵向空间 */
+    moreTipsToggle: '查看更多说明',
+    lessTipsToggle: '收起说明',
+    /** 当前选中会话的一行状态摘要 */
+    kpiSummaryBatch: '批次',
+    kpiSummarySession: '会话',
+    kpiSummarySuccess: '成功',
+    kpiSummaryFailed: '失败',
+    kpiSummaryPath: '路径',
     listLoadErrorTitle: '批次列表加载失败',
     refresh: '刷新列表',
     refreshing: '刷新中…',
@@ -840,15 +861,8 @@ export const zhCN = {
     hiddenEmptyHint: '（已隐藏无产物会话 {n}）',
     ctaUpload: '前往数据导入',
     batchCardTitle: '选择批次 / 导入会话',
-    batchSelectLabel: '批次与会话',
     optionFilesOk: '文件成功',
     optionParquet: 'Parquet',
-    kpiBatchId: '批次 ID',
-    kpiSession: '会话 ID',
-    kpiSuccess: '成功 / 总文件',
-    kpiFailed: '失败文件',
-    kpiAttachments: '附件',
-    kpiParquet: 'Parquet 路径数',
     kpiSource: '落盘目录',
     kpiSourcePathUnknown: '（刷新后从 API 获取；未启动服务或请求失败时可能为空）',
     fileFilterLabel: '来源文件',
@@ -857,27 +871,25 @@ export const zhCN = {
     viewModeStd: '标准（字段映射）',
     viewModeRaw: '原始（Excel 列）',
     searchPlaceholder: '搜索任意列（全部单元格内容）…',
-    tableCardTitle: '数据表',
+    /** 条件与结果合一的预览工作区卡片标题 */
+    tableCardTitle: '数据预览',
+    tableTypeKeyLabel: '表类型={type}',
     tableNoColumns: '该表类型在本批次无列定义或未落库。',
     tableEmptyNoData: '该表在本批次暂无数据。',
     tableEmptyFilter: '无符合筛选条件的行，请调整搜索关键词。',
     noTabsHint: '本批次暂无带数据的业务表可预览（可能仅含附件或尚未写入明细）。',
-    /** Tab 由后端按本会话 parquet 路径中的「表类型=…」聚合，非固定两项 */
-    tabsBarHint:
-      '表类型 Tab 由**本会话实际落盘的 Parquet**动态决定：有几种表类型即显示几个；标题与顺序与 `config/sheet_mapping.yaml` 中首次出现的 Sheet 名一致。若导入文件未含某类 Sheet，则不会出现对应 Tab。',
-    tabsQuickSwitch: '快速切换表类型',
     loadMore: '加载更多',
     loadMoreLoading: '加载中…',
-    loadMoreEnd: '已加载当前可预览的全部片段（仍非全量导出）。',
-    tableFootnote:
-      '本表当前已累积 {n} 行（前端筛选后可见表格行数）。列较多时请横向滚动。数据按游标分页从 ODS Parquet 拉取，每批最多 {cap} 行；可点击「加载更多」继续追加。',
+    loadMoreEnd: '已加载当前可预览的全部片段（仍非全量导出）',
+    tableFootnote: '已加载 {n} 行；分页拉取，每批最多 {cap} 行',
+    tableFootnoteWithTotal: '已加载 {n} / 共 {total} 行；分页拉取，每批最多 {cap} 行',
     loadDetailHint: '正在从 ODS 加载本会话明细…',
     apiListEmptyHint: '本地库中暂无导入日志。请先在「数据导入」完成导入，或确认本地 API 与 DuckDB 已就绪后点击刷新。',
     emptyBodyAfterError:
       '请检查：1）本地 API 是否已启动（如 dev.bat api），且工作目录为仓库根目录；2）data/database/warehouse.duckdb 是否被 DBeaver、另一个 Python/Streamlit 进程占用（关闭或结束进程后重试）；3）已安装 duckdb Python 包。刷新后红字错误会附带具体异常类型与原因。',
     deleteSessionBtn: '删除此导入会话',
     deleteBatchBtn: '删除整个批次',
-    deleteSessionSessionsInBatch: '该批次在列表中共有 {n} 条导入会话。',
+    deleteSessionSessionsInBatch: '该批次在列表中共有 {n} 条导入会话',
     deleteDialogSessionTitle: '删除当前导入会话',
     deleteDialogSessionBody:
       '将删除本会话在 ODS 中写入的 Parquet 文件、对应 manifest 以及 `ods_load_log` 中的本条记录。若同一文件路径仍被同批次的其它会话引用，则该文件会被保留。此操作不可恢复。',
@@ -897,7 +909,7 @@ export const zhCN = {
   importLedgerUi: {
     pageTitle: '历史导入',
     pageBody:
-      '查阅本机已落盘的导入台账（data/import_reports）。记录每次导入的时间、批次/会话、文件结果与拒收摘要，不含源 Excel 副本。ODS 删除后台账会标为「已删除」并保留查阅；Excel→ODS 落盘预览与删除请到「ODS数据管理」；ODS→DWD 加工历史见数据工厂「历史批次记录」。',
+      '查阅本机已落盘的导入台账（data/import_reports）。记录每次导入的时间、批次/会话、文件结果与拒收摘要，不含源 Excel 副本。ODS 删除后台账会标为「已删除」并保留查阅；Excel→ODS 落盘预览与删除请到「ODS数据管理」；ODS→DWD 加工历史见数据工厂「历史批次记录」',
     kpiSource: '报告目录',
     listLoadErrorTitle: '台账加载失败',
     listLoadError: '无法加载导入台账',
@@ -2222,10 +2234,10 @@ export const zhCN = {
     listViewUnmapped: '主体未映射',
     listViewMappingPending: '票面待匹配',
     unmappedTitle: '花名册成员 · 主体库未映射清单',
-    unmappedHint: '{year} 年度：{count} 家成员有税号但未命中主体库 org，不参与覆盖率分母。',
+    unmappedHint: '{year} 年度：有税号但未命中主体库 org 的成员不参与覆盖率分母。',
     mappingPendingTitle: '票面销购方 · dim_enterprise 待匹配',
     mappingPendingHint:
-      '{year} 年度相关票面主体：{count} 条待匹配（数据来自 dwd_enterprise_mapping_status 最新质检批次）。',
+      '{year} 年度相关票面主体待匹配（数据来自 dwd_enterprise_mapping_status 最新质检批次）。',
     mappingPendingEmpty: '当前筛选下无待匹配记录，或尚未运行「企业→票映射质检」任务。',
     mappingPendingRunTask: '去运行映射质检',
     colMapStatus: '匹配状态',
@@ -2263,11 +2275,13 @@ export const zhCN = {
     emptyLevel1WithoutGroup:
       '当前年度已在「年度一级企业名单」中维护一级企业，但尚未生成企业年度花名册。报送覆盖的分母来自花名册成员，不是一级企业名单本身。请维护台账并同步花名册后再查看本页。',
     reportedTitle: '已报送企业清单',
-    reportedHint: '{year} 年度快照下，当前视图命中 {count} 家企业。',
+    reportedHint: '{year} 年度快照下的当前视图。',
     allListTitle: '企业清单（全部）',
-    allListHint: '{year} 年度快照下，当前视图命中 {count} 家企业。',
+    allListHint: '{year} 年度快照下的当前视图。',
     unreportedTitle: '尚未提报企业清单',
-    unreportedHint: '{year} 年度快照下，当前视图命中 {count} 家企业。',
+    unreportedHint: '{year} 年度快照下的当前视图。',
+    filterTotalHint: '筛选共 {total} 条',
+    listTruncatedHint: '当前仅展示前 {limit} 条，共命中 {total} 条，请缩小筛选条件。',
     colEnterpriseName: '企业名称',
     colTaxpayerId: '纳税人识别号',
     unreportedColMgmtLevel: '管理层级',
@@ -2329,7 +2343,7 @@ export const zhCN = {
     flagContextQuarterHint: '疑点上下文：聚焦 Q{quarter} 季度',
     flagContextDateHint: '疑点上下文：开票日期 {from} ~ {to}',
     monthGranularityHint: '当前为月粒度/日期区间筛选，金额、供应商数与质量指标按筛选口径汇总。',
-    qualityAnnualHint: '平均质量分与异常计数来自年度预聚合表 dws_quality（不受月份筛选）。',
+    qualityAnnualHint: '平均质量分，以及「不平账 + 孤立红票」计数，来自年度预聚合表 dws_quality（不受月份筛选）。',
     qualityFilteredHint: '质量指标已按当前时间筛选口径从 DWD 重算（与金额口径一致）。',
     flagContextSupplierHint: '疑点上下文：供应商税号 {id}',
     flagContextGoodsHint: '疑点上下文：品类「{goods}」税率 {rate}',
@@ -2354,7 +2368,8 @@ export const zhCN = {
     kpiOutputNet: '销项净额',
     kpiInputNet: '进项净额',
     kpiRedCnt: '红票张数',
-    kpiQualityIssues: '质量异常计数',
+    kpiQualityIssues: '不平账 + 孤立红票',
+    kpiHeaderClickHint: '点击查看票头',
     kpiPurchaseTotal: '采购净额合计',
     trendChartTitleAll: '月度净额趋势（柱形）',
     trendChartTitleOutput: '月度销售趋势（柱形）',
@@ -2717,6 +2732,9 @@ export const zhCN = {
     summaryLine: '库内约 {count} 张发票头 · 范围含集团本部 + 花名册有效成员（is_member=true，待核对仍纳入）',
     sectionOrg: '1. 组织范围',
     sectionOrgHint: '先选花名册年度与一级企业/集团；导出范围默认含该集团本部及下属有效成员',
+    linkRoster: '集团年度成员花名册',
+    linkLevel1: '年度一级企业名单',
+    orgRelatedLinksHint: '相关维护',
     sectionInvoice: '2. 发票条件',
     sectionInvoiceHint: '与花名册年度解耦；日期留空即导出所选税号历史全量',
     sectionExport: '3. 导出',
@@ -2724,7 +2742,8 @@ export const zhCN = {
     rosterYearLabel: '花名册年',
     groupLabel: '一级企业/集团',
     groupPlaceholder: '请选择一级企业或集团',
-    groupEmpty: '当前花名册年度暂无一级企业名单，请先在「年度一级企业名单」维护。',
+    groupEmpty: '当前花名册年度暂无一级企业名单，请先维护「年度一级企业名单」。',
+    groupEmptyOpenLevel1: '打开年度一级企业名单',
     memberModeLabel: '成员',
     memberModeAll: '全部',
     memberModeSelected: '选定',
@@ -3665,7 +3684,8 @@ export const zhCN = {
   auditedEnterpriseEquityTreeUi: {
     prototypeBadge: '',
     pageTitle: '组织层级树',
-    pageDesc: '按「产权关系」展示组织股权链路，含直接持股比例与管产分离标记。',
+    pageDesc:
+      '按「产权关系」展示组织股权链路，含直接持股比例与管产分离标记。主要用于出资结构与管产分离解读；发票分析主路径按花名册税号取数，不直接依赖本树过滤。',
     pageNote:
       '展示视图：数据与「管理与产权层级信息」同源（dim_audited_enterprise_registry），按产权层级与股东字段渲染。可在本页或「管理与产权层级信息」维护上级关系；保存后自动同步集团成员表与 dim_org_hier。',
     moreTipsToggle: '查看更多操作提示',
@@ -3875,9 +3895,10 @@ export const zhCN = {
 
   dimOrgSysUi: {
     pageTitle: '监管体系',
-    pageDesc: '维护省属/市属等国资监管体系代码（sys_id），供组织维度导入模板下拉与校验使用。',
+    pageDesc:
+      '维护省属/市属等国资监管体系代码，供组织维度导入下拉与校验；用于区分企业挂在哪套监管口径下。产权树请到「组织层级树」查看，本页不展示股权链路。',
     pageNote:
-      'sys_id 为预置字典项，导入时只能选择已维护且启用的代码，不能自由填写。可点击「加载初始模板」补全目录中尚未存在的示例 sys_id（按代码精确匹配，不覆盖已有记录；均已停用），请按需修改并启用。',
+      '体系代码为预置字典项，导入时只能选择已维护且启用的代码，不能自由填写。可点击「加载初始模板」补全山东示例（含省/市/区县历下、文化、财政金融与中央；按代码精确匹配，不覆盖已有记录；均已停用），并清理未引用的历史 XX 占位；请按需启用。其他省份口径请手动新增。',
     loadFailed: '加载失败',
     saveFailed: '保存失败',
     deleteFailed: '删除失败',
@@ -3899,7 +3920,7 @@ export const zhCN = {
     emptyHint: '尚未维护任何监管体系。请加载初始模板或手动新增，再下载组织维度导入模板。',
     scopeHint: '当前实例默认监管体系：{sysId}（根节点 {rootId}，可在系统设置中查看实例配置）',
     gotoImport: '前往企业组织导入页面',
-    colSysId: 'sys_id',
+    colSysId: '体系代码',
     colSysName: '名称',
     colAdminLevel: '层级',
     colGovOwner: '主管单位',
@@ -4009,9 +4030,11 @@ export const zhCN = {
     kpiPending: '待匹配',
     kpiUnmaintained: '国家出资未维护',
     tableTitle: '主体映射结果明细',
-    tableHint: '当前筛选命中 {count} 条。建议优先处理“待匹配”与“名称兜底匹配”记录，提升映射稳定性。',
+    tableHint: '建议优先处理“待匹配”与“名称兜底匹配”记录，提升映射稳定性。',
+    filterTotalHint: '筛选共 {total} 条',
     emptyByFilter: '当前筛选条件下无映射记录。',
     emptyByData: '暂无可分析数据，请先导入或完成映射配置。',
+    snapshotYearLabel: '快照年度',
     statusFilterLabel: '匹配状态',
     stateCapitalFilterLabel: '国家出资状态',
     reasonFilterLabel: '未匹配原因',
@@ -4041,7 +4064,8 @@ export const zhCN = {
     kpiNotInRegistry: '未在台账',
     kpiMinCount: '张数门槛',
     tableTitle: '票→企业核对清单',
-    tableHint: '当前筛选命中 {count} 条。建议优先处理「未在台账」主体，补录至被审企业组织。',
+    tableHint: '建议优先处理「未在台账」主体，补录至被审企业组织。',
+    filterTotalHint: '筛选共 {total} 条',
     emptyByFilter: '当前筛选条件下无记录。',
     emptyByData: '暂无可分析发票数据，请先完成发票导入与 ODS→DWD 加工。',
     statYearLabel: '统计年度',
@@ -4467,6 +4491,30 @@ export const zhCN = {
     drillFromSummary: '查看匹配明细',
     drillFromSupplier: '下钻该供应商明细',
     drillFromTaxBucket: '下钻该税率档明细',
+  },
+
+  kpiHeaderDrillUi: {
+    redTitle: '红票票头',
+    qualityTitle: '不平账与孤立红票',
+    tabUnbalanced: '不平账',
+    tabOrphan: '孤立红票',
+    countHint: '卡片计数 {card}。购销两侧命中 {hits}，去重发票 {distinct}。',
+    qualitySumHint: '两页签两侧合计 {sum}。',
+    doubleCountHint: '同一张票在销项、进项各计一次，去重张数可以小于卡片计数。',
+    staleHint: '当前票头与卡片计数不一致。卡片来自已刷新的 DWS，请重新刷新 DWS 聚合后再核对。',
+    colRole: '角色',
+    colInvoiceNo: '票号',
+    colDate: '开票日期',
+    colSeller: '销方',
+    colBuyer: '购方',
+    colNet: '净额',
+    colStatus: '状态',
+    loadFailed: '加载票头失败',
+    emptyRows: '当前条件下没有票头',
+    exportCsv: '导出 CSV',
+    closeBtn: '关闭',
+    pageHint: '第 {page} / {total} 页',
+    statusOrphan: '孤立红票',
   },
 
   taxCodeRiskDefineUi: {

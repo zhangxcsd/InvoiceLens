@@ -1,5 +1,5 @@
 ---
-description: 防止已废止的侧栏菜单名（如「票企关联视图」）回退到前端导航
+description: 防止已废止的侧栏菜单名（如「票企关联视图」「被审企业组织」）回退到前端导航
 globs:
   - frontend/src/App.tsx
   - frontend/src/copy/zh-CN.ts
@@ -11,18 +11,24 @@ alwaysApply: false
 
 ## 已废止（不得重新加入侧栏/面包屑）
 
+- 父菜单 **`被审企业组织`**（可展开包裹层；四分区分区已直挂「企业组织维度」）
 - 父菜单 **`票企关联视图`**（`dimTicketViews` / `openChildren.ticket` 包裹层）
-- 子菜单 **`企业→票（主体映射）`**（`dim_audited_invoice_link` 路由，若已从 `NavKey` 删除则不得恢复）
+- 子菜单 **`企业→票（主体映射）`**（`dim_audited_invoice_link` 路由，若已从 `NavKey` 删除则不得恢复）作为「票企关联视图」下的旧挂法
 
 ## 当前正确结构
 
-- **发票报送覆盖分析**：`NavKey` = `dim_audit_related_library`；侧栏在「维度管理 → 企业组织维度」下与「被审企业组织」**同级**，使用 `navGrand` + `IconCompare`，**不要**再套一层 `navChild('ticket', …)`。
-- 面包屑：`维度管理 / 企业组织维度 / 发票报送覆盖分析`（中间不得插入 `票企关联视图`）。
+- **企业组织维度**下与「监管体系」同级：`监管体系`（叶子）→ `年度成员口径` / `主数据台账` / `层级视图` / `票企对齐`（均为 `navChildDeep` **可展开**，带图标与箭头）→ `发票报送覆盖分析` → `主体库`。
+- 四分区分区**禁止**再用 `navGroupLabel` 灰字小标题；子叶用 `navGrand` + `tier: 'great'`。
+- **发票报送覆盖分析**：`NavKey` = `dim_audit_related_library`；使用 `navChildDeepNav` + `IconCompare`，**不要**再套 `navChild('audited', …)` 或 `navChild('ticket', …)`。
+- 面包屑：`维度管理 / 企业组织维度 / {页面}`（中间不得插入 `被审企业组织` 或 `票企关联视图`）。
 
 ## 修改前自检
 
 在 `frontend/` 下检索以下字符串，命中则视为回退，需改回现行命名：
 
+- 侧栏/面包屑路径中的 `被审企业组织`（业务说明文案除外）
+- `openChildren.audited` / `parentInBranch('audited')` / `navChildDeep('audited'`
+- 对四分区分区使用 `navGroupLabel(`
 - `票企关联视图`
 - `dimTicketViews`
 - `票→企业（报送覆盖）`（侧栏名应使用「发票报送覆盖分析」）

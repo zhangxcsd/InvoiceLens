@@ -69,6 +69,7 @@ _PURGE_PRESERVED: tuple[str, ...] = (
     "config/ddl/*",
     "dim_org_sys 初始模板（bootstrap-demo 监管体系）",
     "非 demo_analysis_ / demo_seed_ 前缀的真实导入批次",
+    "非 demo_analysis_ 前缀的导入报告（data/import_reports）",
 )
 
 
@@ -214,7 +215,12 @@ def _purge_demo_ods_batches(conn: Any) -> dict[str, Any]:
     return out
 
 
-def purge_demo_analysis_data(conn: Any, *, refresh_aggregates: bool = True) -> dict[str, Any]:
+def purge_demo_analysis_data(
+    conn: Any,
+    *,
+    refresh_aggregates: bool = True,
+    reset_import_reports_all: bool = False,
+) -> dict[str, Any]:
     """
     清除「可清的演示假数据」：假发票、假集团台账、演示审计旗标等。
 
@@ -223,6 +229,9 @@ def purge_demo_analysis_data(conn: Any, *, refresh_aggregates: bool = True) -> d
     - field_mapping / sheet_mapping / DDL
     - dim_org_sys 监管体系初始模板
     - 非 demo 前缀的真实试跑批次（请按 batch 另删）
+
+    导入报告：默认只删 demo_analysis_ 批次目录；
+    reset_import_reports_all=True 时将 data/import_reports 恢复为空初始态。
 
     默认按演示年度重算关系 / DWS，避免聚合残留。
     """
@@ -236,6 +245,16 @@ def purge_demo_analysis_data(conn: Any, *, refresh_aggregates: bool = True) -> d
     try:
         summary["deleted"] = _cleanup_demo_rows(conn, include_tax_deviation_sync=False)
         summary["ods_batches"] = _purge_demo_ods_batches(conn)
+        try:
+            from src.services.import_report import purge_demo_import_reports
+
+            summary["import_reports"] = purge_demo_import_reports(
+                demo_prefix=_DEMO_PREFIX,
+                reset_all=bool(reset_import_reports_all),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("purge import reports: %s", exc)
+            summary["import_reports"] = {"ok": False, "error": str(exc)}
         if refresh_aggregates:
             rebuild: dict[str, Any] = {}
             try:

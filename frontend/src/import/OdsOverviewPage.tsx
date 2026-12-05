@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Card } from '../components/Card'
+import { PrototypePageHeader } from '../components/PrototypePageHeader'
 import { zhCN as t } from '../copy/zh-CN'
 import {
   fetchOdsInventoryOverview,
@@ -38,52 +39,6 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
-function KpiCell(props: {
-  label: string
-  value: string
-  hint?: string
-  onClick?: () => void
-  title?: string
-}) {
-  const clickable = typeof props.onClick === 'function'
-  const className = [
-    'min-w-[6.5rem] flex-1 rounded border border-border-light bg-surface px-3 py-2 text-left',
-    clickable
-      ? 'cursor-pointer transition-colors hover:border-accent/50 hover:bg-accent/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30'
-      : '',
-  ]
-    .filter(Boolean)
-    .join(' ')
-
-  const body = (
-    <>
-      <div className="text-il-meta text-text-3">{props.label}</div>
-      <div
-        className={`mt-0.5 text-il-card-title font-semibold tabular-nums ${
-          clickable ? 'text-accent' : 'text-text'
-        }`}
-      >
-        {props.value}
-      </div>
-      {props.hint ? <div className="mt-0.5 text-il-meta text-text-3">{props.hint}</div> : null}
-    </>
-  )
-
-  if (clickable) {
-    return (
-      <button type="button" className={className} title={props.title} onClick={props.onClick}>
-        {body}
-      </button>
-    )
-  }
-
-  return (
-    <div className={className} title={props.title}>
-      {body}
-    </div>
-  )
-}
-
 export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
   const ui = t.odsOverviewUi
   const [busy, setBusy] = useState(false)
@@ -100,7 +55,6 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
   const [odsDirOpenError, setOdsDirOpenError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const seqRef = useRef(0)
-  const tableTypesSectionRef = useRef<HTMLDivElement | null>(null)
   const sessionsSectionRef = useRef<HTMLDivElement | null>(null)
   const highlightTimerRef = useRef<number | null>(null)
   const openResetTimerRef = useRef<number | null>(null)
@@ -225,20 +179,6 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
     setSelectedTableType((prev) => (prev === tableType ? null : tableType))
   }
 
-  const formatSessionPathsCell = (s: OdsInventorySessionRow): string => {
-    if (!selectedTableType) return formatInt(s.parquet_path_count)
-    const map = s.paths_by_table_type
-    const hasBreakdown = map && Object.keys(map).length > 0
-    if (!hasBreakdown) {
-      // 缺拆分时不要显示成「本表 0」，避免误读为统计错误
-      return `— / ${formatInt(s.parquet_path_count)}`
-    }
-    if (!(selectedTableType in map)) {
-      return `— / ${formatInt(s.parquet_path_count)}`
-    }
-    return `${formatInt(Number(map[selectedTableType] ?? 0))} / ${formatInt(s.parquet_path_count)}`
-  }
-
   const openSessionPreview = (s: OdsInventorySessionRow) => {
     navigateWithQuery(props.onNav, 'import_wizard_preview', {
       batch_id: s.batch_id,
@@ -291,86 +231,112 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
     )
   }, [reconcile])
 
+  const reconcileIssueTexts = useMemo(() => {
+    if (!reconcile || reconcileIssues === 0) return [] as string[]
+    const items: string[] = []
+    if (reconcile.report_landed_missing_log > 0) {
+      items.push(
+        ui.reconcileReportMissingLog.replace(
+          '{n}',
+          formatInt(reconcile.report_landed_missing_log),
+        ),
+      )
+    }
+    if (reconcile.log_paths_missing_on_disk > 0) {
+      items.push(
+        ui.reconcileLogMissingDisk.replace(
+          '{n}',
+          formatInt(reconcile.log_paths_missing_on_disk),
+        ),
+      )
+    }
+    if (reconcile.disk_batch_dirs_not_in_log > 0) {
+      items.push(
+        ui.reconcileOrphanDisk.replace('{n}', formatInt(reconcile.disk_batch_dirs_not_in_log)),
+      )
+    }
+    return items
+  }, [reconcile, reconcileIssues, ui])
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-[22px]">
-      <div className="mb-1 flex min-h-0 shrink-0 flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-il-page-title font-semibold text-text">{ui.pageTitle}</h2>
-          <p className="mt-1 max-w-4xl text-il-page-desc leading-relaxed text-text-2">{ui.pageBody}</p>
-          {error ? (
-            <div className="mt-2 rounded border border-warn/40 bg-warn/10 px-3 py-2 text-il-meta text-warn">
-              {ui.loadErrorTitle}：{error}
+    <div className="flex h-full min-h-0 flex-1 flex-col gap-3 overflow-hidden p-[22px]">
+      <div className="shrink-0">
+        <PrototypePageHeader
+          title={ui.pageTitle}
+          description={ui.pageBody}
+          showExpandableNote={false}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent disabled:opacity-60"
+                disabled={busy}
+                onClick={() => void load()}
+              >
+                {busy ? ui.refreshing : ui.refresh}
+              </button>
+              <button
+                type="button"
+                className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
+                onClick={() => props.onNav('import_wizard_preview')}
+              >
+                {ui.linkDataPreview}
+              </button>
+              <button
+                type="button"
+                className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
+                onClick={() => props.onNav('import_wizard_history')}
+              >
+                {ui.linkImportLedger}
+              </button>
             </div>
-          ) : null}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent disabled:opacity-60"
-            disabled={busy}
-            onClick={() => void load()}
-          >
-            {busy ? ui.refreshing : ui.refresh}
-          </button>
-          <button
-            type="button"
-            className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
-            onClick={() => props.onNav('import_wizard_preview')}
-          >
-            {ui.linkDataPreview}
-          </button>
-          <button
-            type="button"
-            className="rounded-[7px] border border-border bg-white px-3 py-1.5 text-il-btn text-text-2 hover:border-accent hover:text-accent"
-            onClick={() => props.onNav('import_wizard_history')}
-          >
-            {ui.linkImportLedger}
-          </button>
-        </div>
+          }
+        />
+        {error ? (
+          <div className="-mt-3 rounded border border-warn/40 bg-warn/10 px-3 py-2 text-il-meta text-warn">
+            {ui.loadErrorTitle}：{error}
+          </div>
+        ) : null}
       </div>
 
-      <Card title={ui.kpiTitle} compact>
-        {kpi ? (
-          <div className="flex flex-wrap gap-2">
-            <KpiCell
-              label={ui.kpiBatches}
-              value={formatInt(kpi.batch_count)}
-              title={ui.kpiGoSessionsTitle}
-              onClick={() => scrollToSection(sessionsSectionRef.current)}
-            />
-            <KpiCell
-              label={ui.kpiSessions}
-              value={formatInt(kpi.session_count)}
-              hint={ui.kpiSessionsWithPq.replace('{n}', formatInt(kpi.sessions_with_parquet))}
-              title={ui.kpiGoSessionsTitle}
-              onClick={() => scrollToSection(sessionsSectionRef.current)}
-            />
-            <KpiCell
-              label={ui.kpiTableTypes}
-              value={formatInt(kpi.table_type_count)}
-              title={ui.kpiGoTableTypesTitle}
-              onClick={() => scrollToSection(tableTypesSectionRef.current)}
-            />
-            <KpiCell label={ui.kpiTotalRows} value={formatInt(kpi.total_rows)} />
-            <KpiCell label={ui.kpiRowsWritten} value={formatInt(kpi.rows_written)} />
-            <KpiCell label={ui.kpiFiles} value={formatInt(kpi.file_count)} />
-            <KpiCell
-              label={ui.kpiLatest}
-              value={formatLoadTime(kpi.latest_load_time)}
-              title={ui.kpiGoSessionsTitle}
-              onClick={() => scrollToSection(sessionsSectionRef.current)}
-            />
-          </div>
-        ) : (
-          <p className="text-il-meta text-text-3">{busy ? ui.loading : ui.emptyKpi}</p>
-        )}
-        <div className="mt-2 flex flex-wrap items-start gap-x-2 gap-y-1 text-il-meta text-text-3">
-          <span className="shrink-0">{ui.odsDirLabel}：</span>
-          <span className="min-w-0 break-all">{odsDir || ui.odsDirUnknown}</span>
+      {kpi ? (
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[8px] border border-border-light bg-white px-3 py-2 text-il-page-desc leading-relaxed text-text-2">
+          <span>
+            <span className="text-text-3">{ui.kpiSummaryRowsIn}</span>{' '}
+            <span className="font-semibold tabular-nums text-text">{formatInt(kpi.total_rows)}</span>
+          </span>
+          <span className="text-border-light" aria-hidden>
+            |
+          </span>
+          <span>
+            <span className="text-text-3">{ui.kpiSummaryRowsOut}</span>{' '}
+            <span className="font-semibold tabular-nums text-text">{formatInt(kpi.rows_written)}</span>
+          </span>
+          <span className="text-border-light" aria-hidden>
+            |
+          </span>
+          <button
+            type="button"
+            className="text-left hover:underline"
+            title={ui.kpiGoSessionsTitle}
+            onClick={() => scrollToSection(sessionsSectionRef.current)}
+          >
+            <span className="text-text-3">{ui.kpiSummaryLatest}</span>{' '}
+            <span className="font-semibold text-accent">{formatLoadTime(kpi.latest_load_time)}</span>
+          </button>
+          <span className="text-border-light" aria-hidden>
+            |
+          </span>
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-il-meta text-text"
+            title={odsDir || undefined}
+          >
+            <span className="text-text-3">{ui.kpiSummaryPath}</span> {odsDir || ui.odsDirUnknown}
+          </span>
           {odsDir ? (
             <button
               type="button"
-              className="shrink-0 text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-60 disabled:no-underline"
+              className="shrink-0 text-il-meta text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-60 disabled:no-underline"
               disabled={odsDirOpenState === 'busy'}
               onClick={() => void openOdsDirInExplorer()}
             >
@@ -382,207 +348,249 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
             </button>
           ) : null}
         </div>
-        {odsDirOpenError ? (
-          <p className="mt-1 text-il-meta text-warn">{odsDirOpenError}</p>
-        ) : null}
-        {kpi?.truncated ? (
-          <p className="mt-1 text-il-meta text-warn">
-            {ui.truncatedHint
-              .replace('{scanned}', formatInt(kpi.scanned_sessions))
-              .replace('{limit}', formatInt(kpi.scan_limit))}
-          </p>
-        ) : null}
-      </Card>
+      ) : (
+        <div className="shrink-0 rounded-[8px] border border-border-light bg-white px-3 py-2 text-il-page-desc text-text-3">
+          {busy ? ui.loading : ui.emptyKpi}
+        </div>
+      )}
+      {odsDirOpenError ? (
+        <p className="shrink-0 text-il-meta text-warn">{odsDirOpenError}</p>
+      ) : null}
+      {kpi?.truncated ? (
+        <p className="shrink-0 text-il-meta text-warn">
+          {ui.truncatedHint
+            .replace('{scanned}', formatInt(kpi.scanned_sessions))
+            .replace('{limit}', formatInt(kpi.scan_limit))}
+        </p>
+      ) : null}
 
-      <Card title={ui.storageTitle} compact>
-        <p className="mb-2 text-il-meta text-text-3">{ui.storageHint}</p>
-        {storage ? (
-          <div className="flex flex-wrap gap-2">
-            <KpiCell
-              label={ui.kpiDiskBytes}
-              value={storage.total_bytes_label || formatBytes(storage.total_bytes)}
-              hint={
-                storage.exists
-                  ? ui.storageManifests.replace('{n}', formatInt(storage.manifest_file_count))
-                  : ui.storageMissingDir
-              }
-            />
-            <KpiCell label={ui.kpiDiskParquet} value={formatInt(storage.parquet_file_count)} />
-            <KpiCell label={ui.kpiBatches} value={formatInt(storage.batch_dir_count)} />
-          </div>
-        ) : (
-          <p className="text-il-meta text-text-3">{busy ? ui.loading : ui.storageMissingDir}</p>
-        )}
-        {storage?.truncated ? <p className="mt-2 text-il-meta text-warn">{ui.storageScanTruncated}</p> : null}
-        {storage?.error?.message ? (
-          <p className="mt-2 text-il-meta text-warn">
-            {ui.storageError}：{storage.error.message}
-            {storage.error.detail ? `（${storage.error.detail}）` : ''}
-          </p>
-        ) : null}
-        {reconcile ? (
-          <div className="mt-3 space-y-1.5 text-il-meta">
-            {reconcileIssues === 0 ? (
-              <p className="text-text-3">{ui.reconcileOk}</p>
-            ) : (
-              <>
-                {reconcile.report_landed_missing_log > 0 ? (
-                  <p className="text-warn">
-                    {ui.reconcileReportMissingLog.replace('{n}', formatInt(reconcile.report_landed_missing_log))}
-                  </p>
-                ) : null}
-                {reconcile.log_paths_missing_on_disk > 0 ? (
-                  <p className="text-warn">
-                    {ui.reconcileLogMissingDisk.replace('{n}', formatInt(reconcile.log_paths_missing_on_disk))}
-                  </p>
-                ) : null}
-                {reconcile.disk_batch_dirs_not_in_log > 0 ? (
-                  <p className="text-warn">
-                    {ui.reconcileOrphanDisk.replace('{n}', formatInt(reconcile.disk_batch_dirs_not_in_log))}
-                  </p>
-                ) : null}
-                <button
-                  type="button"
-                  className="text-accent hover:underline"
-                  onClick={() => props.onNav('import_wizard_history')}
-                >
-                  {ui.reconcileOpenLedger}
-                </button>
-              </>
-            )}
-            {reconcile.error?.message ? (
-              <p className="text-warn">
-                {reconcile.error.message}
-                {reconcile.error.detail ? `（${reconcile.error.detail}）` : ''}
-              </p>
+      {storage ? (
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[8px] border border-border-light bg-white px-3 py-2 text-il-page-desc leading-relaxed text-text-2">
+          <span title={storage.exists ? undefined : ui.storageMissingDir}>
+            <span className="text-text-3">{ui.kpiSummaryDiskBytes}</span>{' '}
+            <span className="font-semibold tabular-nums text-text">
+              {storage.total_bytes_label || formatBytes(storage.total_bytes)}
+            </span>
+            {storage.exists ? (
+              <span className="text-text-3">
+                {' '}
+                · {ui.storageManifests.replace('{n}', formatInt(storage.manifest_file_count))}
+              </span>
             ) : null}
-          </div>
-        ) : null}
-      </Card>
-
-      <div ref={tableTypesSectionRef} className="rounded-[10px] scroll-mt-3">
-      <Card title={ui.tableTypesTitle} compact>
-        <p className="mb-2 text-il-meta text-text-3">{ui.tableTypesHint}</p>
-        {tableTypes.length === 0 ? (
-          <p className="text-il-meta text-text-3">{busy ? ui.loading : ui.emptyTableTypes}</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[36rem] border-collapse text-il-meta">
-              <thead>
-                <tr className="border-b border-border-light text-left text-text-3">
-                  <th className="px-2 py-1.5 font-medium">{ui.colTitle}</th>
-                  <th className="px-2 py-1.5 font-medium">{ui.colTableType}</th>
-                  <th
-                    className="px-2 py-1.5 font-medium tabular-nums"
-                    title={ui.colTablePathsTitle}
-                  >
-                    {ui.colTablePaths}
-                  </th>
-                  <th className="px-2 py-1.5 font-medium tabular-nums">{ui.colBatches}</th>
-                  <th className="px-2 py-1.5 font-medium tabular-nums">{ui.colSessions}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {tableTypes.map((row) => {
-                  const selected = selectedTableType === row.table_type
-                  return (
-                    <tr
-                      key={row.table_type}
-                      className={`cursor-pointer border-b border-border-light/80 text-text-2 hover:bg-surface ${
-                        selected ? 'bg-accent/5 text-text' : ''
-                      }`}
-                      onClick={() => selectTableType(row.table_type)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          selectTableType(row.table_type)
-                        }
-                      }}
-                      tabIndex={0}
-                      aria-selected={selected}
-                    >
-                      <td className="px-2 py-1.5 text-text">{row.title}</td>
-                      <td className="px-2 py-1.5 font-mono text-[12px]">{row.table_type}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{formatInt(row.parquet_path_count)}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{formatInt(row.batch_count)}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{formatInt(row.session_count)}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
-      </div>
-
-      <div ref={sessionsSectionRef} className="rounded-[10px] scroll-mt-3">
-        <Card title={ui.sessionsTitle} compact>
-          <p className="mb-2 text-il-meta text-text-3">{ui.sessionsHint}</p>
-          <div className="mb-2 min-h-[3.25rem]">
-            {selectedTableType ? (
-              <div className="space-y-1 rounded border border-accent/25 bg-accent/5 px-2.5 py-1.5 text-il-meta">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-text-2">
-                    {ui.filterTableTypeChip.replace('{type}', selectedTableType)}
-                    <span className="ml-1 tabular-nums text-text-3">
-                      （{formatInt(filteredSessions.length)} / {formatInt(sessions.length)}）
-                    </span>
+          </span>
+          <span className="text-border-light" aria-hidden>
+            |
+          </span>
+          <span>
+            <span className="text-text-3">{ui.kpiSummaryDiskFiles}</span>{' '}
+            <span className="font-semibold tabular-nums text-text">
+              {formatInt(storage.parquet_file_count)}
+            </span>
+          </span>
+          <span className="text-border-light" aria-hidden>
+            |
+          </span>
+          <span>
+            <span className="text-text-3">{ui.kpiSummaryDiskBatches}</span>{' '}
+            <span className="font-semibold tabular-nums text-text">
+              {formatInt(storage.batch_dir_count)}
+            </span>
+          </span>
+          {reconcile ? (
+            <>
+              <span className="text-border-light" aria-hidden>
+                |
+              </span>
+              {reconcileIssues === 0 ? (
+                <span className="text-text-3">{ui.kpiSummaryReconcileOk}</span>
+              ) : (
+                <>
+                  <span className="min-w-0 text-warn">
+                    {reconcileIssueTexts.join('；')}
                   </span>
                   <button
                     type="button"
-                    className="text-accent hover:underline"
-                    onClick={() => setSelectedTableType(null)}
+                    className="shrink-0 text-il-meta text-accent hover:underline"
+                    onClick={() => props.onNav('import_wizard_history')}
                   >
-                    {ui.filterClear}
+                    {ui.reconcileOpenLedger}
                   </button>
-                </div>
-                <p className="text-text-3">{ui.filterPathsHint}</p>
+                </>
+              )}
+              {reconcile.error?.message ? (
+                <span className="min-w-0 text-warn">
+                  {reconcile.error.message}
+                  {reconcile.error.detail ? `（${reconcile.error.detail}）` : ''}
+                </span>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      ) : (
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[8px] border border-border-light bg-white px-3 py-2 text-il-page-desc leading-relaxed text-text-2">
+          <span className="text-text-3">{busy ? ui.loading : ui.storageMissingDir}</span>
+          {reconcile ? (
+            <>
+              <span className="text-border-light" aria-hidden>
+                |
+              </span>
+              {reconcileIssues === 0 ? (
+                <span className="text-text-3">{ui.kpiSummaryReconcileOk}</span>
+              ) : (
+                <>
+                  <span className="min-w-0 text-warn">
+                    {reconcileIssueTexts.join('；')}
+                  </span>
+                  <button
+                    type="button"
+                    className="shrink-0 text-il-meta text-accent hover:underline"
+                    onClick={() => props.onNav('import_wizard_history')}
+                  >
+                    {ui.reconcileOpenLedger}
+                  </button>
+                </>
+              )}
+            </>
+          ) : null}
+        </div>
+      )}
+      {storage?.truncated ? (
+        <p className="shrink-0 text-il-meta text-warn">{ui.storageScanTruncated}</p>
+      ) : null}
+      {storage?.error?.message ? (
+        <p className="shrink-0 text-il-meta text-warn">
+          {ui.storageError}：{storage.error.message}
+          {storage.error.detail ? `（${storage.error.detail}）` : ''}
+        </p>
+      ) : null}
+
+      <div
+        ref={sessionsSectionRef}
+        className="flex min-h-0 min-w-0 flex-1 flex-col rounded-[10px] scroll-mt-3"
+      >
+        <Card
+          title={ui.sessionsTitle}
+          compact
+          className="!mb-0 !pb-0 flex min-h-[200px] min-w-0 flex-1 flex-col overflow-hidden"
+          bodyClassName="flex min-h-0 flex-1 flex-col !p-0"
+        >
+          {/* 条件区固定；仅下方表格区滚动（对齐 ODS 数据管理） */}
+          <div className="shrink-0 space-y-1.5 border-b border-border-light px-4 pb-2.5">
+            <p className="text-il-meta text-text-3">
+              {selectedTableType ? ui.sessionsHintFiltered : ui.sessionsHint}
+            </p>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+              <span className="shrink-0 text-il-meta text-text-3">{ui.filterTableTypeLabel}</span>
+              <div
+                className="flex min-w-0 flex-wrap items-center gap-1.5"
+                role="group"
+                aria-label={ui.filterTableTypeLabel}
+              >
+                <button
+                  type="button"
+                  aria-pressed={selectedTableType == null}
+                  title={ui.filterAllTitle}
+                  className={[
+                    'inline-flex shrink-0 items-center gap-1 rounded-[7px] border px-2.5 py-1 text-il-input transition-colors',
+                    selectedTableType == null
+                      ? 'border-accent/50 bg-accent/5 text-accent'
+                      : 'border-border bg-white text-text-2 hover:border-accent hover:text-accent',
+                  ].join(' ')}
+                  onClick={() => setSelectedTableType(null)}
+                >
+                  <span>{ui.filterAll}</span>
+                  <span className="tabular-nums text-text-3">{formatInt(sessions.length)}</span>
+                </button>
+                {tableTypes.map((row) => {
+                  const selected = selectedTableType === row.table_type
+                  const countLabel = formatInt(Number(row.session_count) || 0)
+                  return (
+                    <button
+                      key={row.table_type}
+                      type="button"
+                      aria-pressed={selected}
+                      title={
+                        selected
+                          ? `${row.table_type} · ${ui.filterSelectedHint}`
+                          : row.table_type
+                      }
+                      className={[
+                        'inline-flex max-w-[14rem] shrink-0 items-center gap-1 rounded-[7px] border px-2.5 py-1 text-il-input transition-colors',
+                        selected
+                          ? 'border-accent/50 bg-accent/5 text-accent'
+                          : 'border-border bg-white text-text-2 hover:border-accent hover:text-accent',
+                      ].join(' ')}
+                      onClick={() => selectTableType(row.table_type)}
+                    >
+                      <span className="min-w-0 truncate">{row.title}</span>
+                      <span className="shrink-0 tabular-nums text-text-3">{countLabel}</span>
+                    </button>
+                  )
+                })}
               </div>
-            ) : (
-              <p className="px-0.5 py-1.5 text-il-meta text-text-3">{ui.filterIdleHint}</p>
-            )}
+            </div>
+            {tableTypes.length === 0 ? (
+              <p className="text-il-meta text-text-3">
+                {busy ? ui.loading : ui.emptyTableTypes}
+              </p>
+            ) : null}
           </div>
           {sessions.length === 0 ? (
-            <p className="text-il-meta text-text-3">{busy ? ui.loading : ui.emptySessions}</p>
+            <div className="flex min-h-0 flex-1 items-center justify-center px-4 py-10 text-center text-il-page-desc text-text-3">
+              {busy ? ui.loading : ui.emptySessions}
+            </div>
           ) : filteredSessions.length === 0 ? (
-            <p className="text-il-meta text-text-3">{ui.filterEmptySessions}</p>
+            <div className="flex min-h-0 flex-1 items-center justify-center px-4 py-10 text-center text-il-page-desc text-text-3">
+              {ui.filterEmptySessions}
+            </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[56rem] border-collapse text-il-meta">
-                <thead>
-                  <tr className="border-b border-border-light text-left text-text-3">
-                    <th className="px-2 py-1.5 font-medium">{ui.colSessionId}</th>
-                    <th className="px-2 py-1.5 font-medium">{ui.colBatchId}</th>
-                    <th className="px-2 py-1.5 font-medium">{ui.colLoadTime}</th>
+            <div className="min-h-0 w-full flex-1 overflow-auto">
+              <table className="w-max min-w-full border-collapse text-left text-il-page-desc">
+                <thead className="sticky top-0 z-[1] bg-[#f5f8fc] text-text-2 shadow-sm">
+                  <tr>
                     <th
-                      className="min-w-[7.5rem] px-2 py-1.5 font-medium tabular-nums"
-                      title={
-                        selectedTableType ? ui.colSessionPathsFilteredTitle : ui.colSessionPathsTitle
-                      }
+                      className="w-10 whitespace-nowrap border-b border-border-light px-2.5 py-2 text-center font-medium tabular-nums first:pl-4 last:pr-4"
+                      title={ui.colRowNoTitle}
                     >
-                      {ui.colSessionPaths}
+                      {ui.colRowNo}
                     </th>
-                    <th className="px-2 py-1.5 font-medium tabular-nums">{ui.colRows}</th>
-                    <th className="px-2 py-1.5 font-medium tabular-nums">{ui.colRowsWritten}</th>
+                    <th className="whitespace-nowrap border-b border-border-light px-2.5 py-2 font-medium first:pl-4 last:pr-4">
+                      {ui.colSessionId}
+                    </th>
+                    <th className="whitespace-nowrap border-b border-border-light px-2.5 py-2 font-medium first:pl-4 last:pr-4">
+                      {ui.colBatchId}
+                    </th>
+                    <th className="whitespace-nowrap border-b border-border-light px-2.5 py-2 font-medium first:pl-4 last:pr-4">
+                      {ui.colLoadTime}
+                    </th>
+                    <th className="whitespace-nowrap border-b border-border-light px-2.5 py-2 font-medium tabular-nums first:pl-4 last:pr-4">
+                      {ui.colRows}
+                    </th>
+                    <th className="whitespace-nowrap border-b border-border-light px-2.5 py-2 font-medium tabular-nums first:pl-4 last:pr-4">
+                      {ui.colRowsWritten}
+                    </th>
                     <th
-                      className="px-2 py-1.5 font-medium tabular-nums"
+                      className="whitespace-nowrap border-b border-border-light px-2.5 py-2 font-medium tabular-nums first:pl-4 last:pr-4"
                       title={ui.colRowsDeltaTitle}
                     >
                       {ui.colRowsDelta}
                     </th>
-                    <th className="px-2 py-1.5 font-medium tabular-nums">{ui.colFiles}</th>
+                    <th className="whitespace-nowrap border-b border-border-light px-2.5 py-2 font-medium tabular-nums first:pl-4 last:pr-4">
+                      {ui.colFiles}
+                    </th>
                     <th
-                      className="px-2 py-1.5 font-medium tabular-nums"
+                      className="whitespace-nowrap border-b border-border-light px-2.5 py-2 font-medium tabular-nums first:pl-4 last:pr-4"
                       title={ui.colTableTypesTitle}
                     >
                       {ui.colTableTypes}
                     </th>
-                    <th className="px-2 py-1.5 font-medium">{ui.colAction}</th>
+                    <th className="whitespace-nowrap border-b border-border-light px-2.5 py-2 font-medium first:pl-4 last:pr-4">
+                      {ui.colAction}
+                    </th>
                   </tr>
                 </thead>
-                <tbody>
-                  {filteredSessions.map((s) => {
+                <tbody className="text-text">
+                  {filteredSessions.map((s, rowIndex) => {
                     const rowKey = sessionRowKey(s)
                     const delta = Math.max(0, Number(s.rows_delta) || 0)
                     const deltaHint = formatRowsDeltaHint(s)
@@ -599,35 +607,35 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
                       Number(s.rows_skipped_summary) >= delta
                     return (
                       <Fragment key={rowKey}>
-                        <tr className="border-b border-border-light/80 text-text-2">
+                        <tr className="border-b border-border-light/80 hover:bg-[#fafbfc]">
+                          <td className="w-10 whitespace-nowrap px-2.5 py-2 text-center tabular-nums text-text-3 first:pl-4 last:pr-4">
+                            {rowIndex + 1}
+                          </td>
                           <td
-                            className="max-w-[16rem] truncate px-2 py-1.5 font-mono text-[12px] text-text"
+                            className="max-w-[16rem] truncate px-2.5 py-2 first:pl-4 last:pr-4"
                             title={s.session_id}
                           >
                             {s.session_id || '—'}
                           </td>
                           <td
-                            className="max-w-[12rem] truncate px-2 py-1.5 font-mono text-[12px]"
+                            className="max-w-[12rem] truncate px-2.5 py-2 first:pl-4 last:pr-4"
                             title={s.batch_id}
                           >
                             {s.batch_id}
                           </td>
-                          <td className="whitespace-nowrap px-2 py-1.5">
+                          <td className="whitespace-nowrap px-2.5 py-2 first:pl-4 last:pr-4">
                             {formatLoadTime(s.load_time)}
                           </td>
-                          <td
-                            className="min-w-[7.5rem] px-2 py-1.5 tabular-nums"
-                            title={
-                              selectedTableType
-                                ? ui.colSessionPathsFilteredTitle
-                                : ui.colSessionPathsTitle
-                            }
-                          >
-                            {formatSessionPathsCell(s)}
+                          <td className="px-2.5 py-2 tabular-nums first:pl-4 last:pr-4">
+                            {formatInt(s.total_rows)}
                           </td>
-                          <td className="px-2 py-1.5 tabular-nums">{formatInt(s.total_rows)}</td>
-                          <td className="px-2 py-1.5 tabular-nums">{formatInt(s.rows_written)}</td>
-                          <td className="px-2 py-1.5 tabular-nums" title={deltaHint}>
+                          <td className="px-2.5 py-2 tabular-nums first:pl-4 last:pr-4">
+                            {formatInt(s.rows_written)}
+                          </td>
+                          <td
+                            className="px-2.5 py-2 tabular-nums first:pl-4 last:pr-4"
+                            title={deltaHint}
+                          >
                             {delta > 0 ? (
                               <button
                                 type="button"
@@ -645,14 +653,16 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
                               <span className="text-text-3">{ui.rowsDeltaNone}</span>
                             )}
                           </td>
-                          <td className="px-2 py-1.5 tabular-nums">{formatInt(s.file_count)}</td>
+                          <td className="px-2.5 py-2 tabular-nums first:pl-4 last:pr-4">
+                            {formatInt(s.file_count)}
+                          </td>
                           <td
-                            className="px-2 py-1.5 tabular-nums"
+                            className="px-2.5 py-2 tabular-nums first:pl-4 last:pr-4"
                             title={s.table_types.join(', ')}
                           >
                             {formatInt(s.table_type_count)}
                           </td>
-                          <td className="px-2 py-1.5">
+                          <td className="px-2.5 py-2 first:pl-4 last:pr-4">
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                               <button
                                 type="button"
@@ -674,7 +684,7 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
                         </tr>
                         {expanded ? (
                           <tr className="border-b border-border-light/80 bg-warn/5">
-                            <td colSpan={10} className="px-2 py-2">
+                            <td colSpan={11} className="px-2.5 py-2 first:pl-4 last:pr-4">
                               <div className="space-y-1.5 text-il-meta text-text-2">
                                 <div className="font-medium text-text">{ui.rowsDeltaPanelTitle}</div>
                                 <p className="text-text-3">{deltaHint}</p>
@@ -709,7 +719,7 @@ export function OdsOverviewPage(props: { onNav: (k: NavKey) => void }) {
                                                 : String(sample.seq_no)}
                                             </td>
                                             <td className="px-1.5 py-1">{sample.sheet || '—'}</td>
-                                            <td className="px-1.5 py-1 font-mono text-[12px]">
+                                            <td className="px-1.5 py-1 text-il-meta">
                                               {sample.field || '—'}
                                             </td>
                                             <td className="px-1.5 py-1">{sample.reason || '—'}</td>
